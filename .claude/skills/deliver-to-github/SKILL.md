@@ -1,6 +1,6 @@
 ---
 name: deliver-to-github
-description: Deliver this project's work to its public GitHub repository through a side branch and a pull request. Checks for secrets, personal data and files that must not be published, checks the project rules in CLAUDE.md, writes a commit message that names the requirement IDs involved, shows a summary and waits for the user's OK, then commits, pushes the branch and opens a pull request for the user to review and merge. Use when the user wants to deliver, submit, push, publish or upload the project, open a pull request, or "put it on GitHub". Not for committing locally without pushing.
+description: Deliver this project's work to its public GitHub repository through a side branch and a pull request. Checks for secrets, personal data and files that must not be published, checks the project rules in CLAUDE.md, writes a commit message that names the requirement IDs involved, opens a line-by-line review of every change in Meld, shows a summary and waits for the user's OK, then commits, pushes the branch and opens a pull request for the user to review and merge. Use when the user wants to deliver, submit, push, publish or upload the project, open a pull request, or "put it on GitHub". Not for committing locally without pushing.
 ---
 
 # Deliver to GitHub
@@ -124,7 +124,28 @@ The scanner is a safety net, not a guarantee. Also read the diff yourself for an
 - If the changes cover unrelated work, suggest splitting them into separate commits and let the user choose.
 - Add any attribution lines the environment or project instructions require.
 
-## 7. Show the summary and wait
+## 7. Open the line-by-line review, show the summary and wait
+
+First open Meld, a visual comparison tool, so the user can read every changed line before approving:
+
+```bash
+python3 -I .claude/skills/deliver-to-github/scripts/review_in_meld.py <path> [<path> ...]
+```
+
+Pass the same planned paths as in step 5. The script copies both sides into a temporary folder, so nothing in the repository changes:
+
+- **Left:** the files as they are on GitHub now, on the branch the work will land on
+- **Right:** the files as they will be after the push
+
+It covers the planned uncommitted changes and any unpushed commits. Tell the user that Meld has opened in its own window, and list the files it shows. In Meld:
+- Changed files are highlighted in the folder view. Double-click one to see it line by line.
+- A file only on the right is new; a file only on the left will be deleted.
+
+If the script exits with 3 (Meld is missing or there is no screen), say so and show `git diff` in the reply instead.
+
+The approval covers exactly what Meld showed. If any planned file changes after the review, rerun the script and ask again.
+
+Then show the summary:
 
 ```
 Branch:  design/initial-design (new) → pull request into main
@@ -142,7 +163,7 @@ After this, everything above will be public on GitHub. main will not
 change until you merge the pull request.
 ```
 
-Ask the user to confirm, and **wait**. Only an explicit yes counts. If they want changes, adjust and show the summary again. If they said beforehand to go ahead without waiting, treat that as the yes, but only when the scan is clean: warnings and blockers still need their decision.
+Ask the user to review the changes in Meld, then confirm, and **wait**. Only an explicit yes counts. If they want changes, adjust, reopen Meld and show the summary again. Approval given before the review, such as "deliver this and don't wait", does not count: the user always approves after seeing the changes in Meld.
 
 ## 8. Commit, push and open the pull request
 
