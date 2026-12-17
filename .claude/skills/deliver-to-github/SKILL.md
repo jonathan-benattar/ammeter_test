@@ -1,11 +1,16 @@
 ---
 name: deliver-to-github
-description: Deliver this project's work to its public GitHub repository. Checks for secrets, personal data and files that must not be published, checks the project rules in CLAUDE.md, writes a commit message that names the requirement IDs involved, shows a summary and waits for the user's OK, then commits and pushes. Use when the user wants to deliver, submit, push, publish or upload the project, or "put it on GitHub". Not for committing locally without pushing.
+description: Deliver this project's work to its public GitHub repository through a side branch and a pull request. Checks for secrets, personal data and files that must not be published, checks the project rules in CLAUDE.md, writes a commit message that names the requirement IDs involved, shows a summary and waits for the user's OK, then commits, pushes the branch and opens a pull request for the user to review and merge. Use when the user wants to deliver, submit, push, publish or upload the project, open a pull request, or "put it on GitHub". Not for committing locally without pushing.
 ---
 
 # Deliver to GitHub
 
 This project is a hiring exercise, and its repository is **public**: everything pushed, including commit history and author details, can be read by anyone and cannot be fully taken back. So all checks happen *before* the commit, and the user sees a summary and approves it before anything leaves the machine.
+
+Work is delivered on a **side branch** and offered to `main` through a **pull request**:
+
+- Never commit or push directly to `main`.
+- Never merge a pull request. The user reviews it on GitHub and merges it themselves.
 
 Explain each step in plain words. Gloss git terms such as "staged", "upstream" or "rebase" the first time they come up.
 
@@ -25,6 +30,13 @@ Stop and explain, without trying to fix it yourself, if:
 - there is no remote, or the repository does not exist on GitHub. Creating one is outward-facing: ask first, including whether it should be public.
 - a merge, rebase or cherry-pick is in progress, or there is no current branch (detached HEAD).
 - there is nothing to commit and nothing to push. Say that everything is already on GitHub.
+
+Then work out the branch:
+
+- **On `main`:** plan a new branch named `<kind>/<short-description>`, for example `design/initial-design` or `fix/circutor-command`. Kinds: `spec`, `design`, `feature`, `fix`, `test`, `docs`, `chore`. It is created in step 8, after the user's OK, and the uncommitted changes move onto it.
+- **On a side branch:** keep using it if it is for the same piece of work. Check whether it already has an open pull request: `gh pr list --head <branch> --state open`. New commits pushed to that branch are added to the same pull request.
+
+Before planning a new branch, make sure the local `main` matches GitHub (step 3), so the pull request shows only the new work.
 
 ## 2. Check the project rules
 
@@ -46,9 +58,14 @@ Read `CLAUDE.md` and the specification it links to. Then check:
 ```bash
 git fetch
 git status -sb
+git log --oneline main..origin/main    # merges on GitHub not yet in the local main
 ```
 
-If GitHub has commits that aren't local, the push will be rejected. Explain it, and propose `git pull --rebase`. Ask before running it. If it causes conflicts, stop and walk the user through them.
+- **`main` is behind GitHub**, usually because the user merged a pull request: on `main` with uncommitted work, propose `git pull --ff-only` before creating the branch. It only moves `main` forward and changes no work in progress.
+- **The side branch is behind its copy on GitHub:** the push will be rejected. Explain it, and propose `git pull --rebase`. Ask before running it.
+- **`main` has local commits that are not on GitHub:** they would never reach a pull request. Stop and explain. The usual fix is to move them onto a side branch: create the branch, then reset `main` to `origin/main`. This rewrites local history, so get a clear yes for it specifically.
+
+If anything causes conflicts, stop and walk the user through them.
 
 **Never force-push** (`--force`, `--force-with-lease`, `+branch`) and never skip hooks (`--no-verify`). If the user explicitly asks for a force push, explain the risk and get a clear yes for that one push.
 
@@ -110,7 +127,8 @@ The scanner is a safety net, not a guarantee. Also read the diff yourself for an
 ## 7. Show the summary and wait
 
 ```
-Branch:  main → origin/main  (github.com/<owner>/<repo>, public)
+Branch:  design/initial-design (new) → pull request into main
+         (github.com/<owner>/<repo>, public)
 Files:   A docs/specs/ammeter-test-specification.md
          M main.py
          … and what was left out, and why
@@ -119,29 +137,60 @@ Checks:  project rules OK / issues listed; Python files parse
 Scan:    clean / N warnings, listed
 Author:  <name> <email>
 Message: <first line>
-After this, everything above will be public on GitHub.
+PR:      new: "<title>"  /  adds to the open pull request #<n>
+After this, everything above will be public on GitHub. main will not
+change until you merge the pull request.
 ```
 
 Ask the user to confirm, and **wait**. Only an explicit yes counts. If they want changes, adjust and show the summary again. If they said beforehand to go ahead without waiting, treat that as the yes, but only when the scan is clean: warnings and blockers still need their decision.
 
-## 8. Commit and push
+## 8. Commit, push and open the pull request
 
 In this order:
 
-1. Make the `.gitignore` changes, if any.
-2. Stage the planned files by name: `git add <paths>`, never `git add -A` or `git add .`.
-3. Commit.
-4. If GitHub had commits you didn't, `git pull --rebase` now, then rerun the scanner with no paths.
-5. Push: `git push`, or `git push -u origin <branch>` if the branch has no upstream yet. Explain the first time that `-u` links the local branch to the one on GitHub.
+1. If on `main` and it was behind GitHub, `git pull --ff-only`.
+2. If a new branch is planned, `git switch -c <branch>`. Uncommitted changes move with it.
+3. Make the `.gitignore` changes, if any.
+4. Stage the planned files by name: `git add <paths>`, never `git add -A` or `git add .`.
+5. Commit.
+6. If the branch's copy on GitHub had commits you didn't, `git pull --rebase` now, then rerun the scanner with no paths.
+7. Push: `git push -u origin <branch>` the first time, then `git push`. Explain the first time that `-u` links the local branch to the one on GitHub.
+8. If the branch has no open pull request, create one:
 
-If the push fails, explain the error plainly:
-- **rejected, fetch first:** GitHub has newer commits. Go back to step 3.
+   ```bash
+   gh pr create --base main --head <branch> --title "<title>" --body-file <file>
+   ```
+
+   Write the body to a temporary file outside the repository. It should cover:
+   - what changed and why, with the requirement IDs involved
+   - the checks that ran and the scan result
+   - anything the reviewer should look at closely
+   - any attribution lines the environment requires for pull requests
+
+   If the branch already has an open pull request, the push has added to it. Don't open a second one.
+
+If a step fails, explain the error plainly:
+- **rejected, fetch first:** GitHub has newer commits on this branch. Go back to step 3.
 - **authentication failed or 403:** the GitHub login is missing or expired. Suggest `gh auth status`, then `gh auth login`.
-- **protected branch:** direct pushes aren't allowed. Offer to push a new branch and open a pull request.
+- **protected branch:** pushing to that branch isn't allowed. Check that you're on the side branch, not `main`.
+- **"receiving end does not support this repository's hash algorithm":** the local repository and the GitHub repository use different hash formats (SHA-1 and SHA-256). Explain this and let the user choose a fix: for an empty GitHub repository, recreating it as SHA-1 is simplest.
 
 ## 9. Report
 
 Finish with a short report:
-- the commit (short hash and message) and the branch
-- a link: `https://github.com/<owner>/<repo>/commit/<hash>`, built from the remote URL
+- the branch, and the commit (short hash and message)
+- the pull request link, from `gh pr view --json url`
+- that `main` changes only when the user merges, which they do on the pull request page with **Merge pull request**
 - anything deliberately left uncommitted, and anything the user should do next
+
+## 10. After the user merges
+
+When the user says the pull request is merged, check it with `gh pr view <n> --json state,mergedAt`, then tidy up:
+
+```bash
+git switch main
+git pull --ff-only          # brings the merged work into the local main
+git branch -d <branch>      # -d refuses to delete unmerged work
+```
+
+If GitHub did not delete the branch on merge, offer `git push origin --delete <branch>`, and ask first.
