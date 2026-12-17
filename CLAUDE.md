@@ -47,3 +47,4 @@ The GitHub repository is public. Deliver work only through the `deliver-to-githu
 - Work on a side branch, such as `design/initial-design`, and offer it to `main` through a pull request.
 - Never commit or push directly to `main`.
 - Never merge a pull request: the user reviews and merges it on GitHub.
+- Before anything is pushed, the user reviews every change line by line in Meld and approves it.
