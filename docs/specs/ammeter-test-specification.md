@@ -1,6 +1,6 @@
 # Ammeter Testing Framework: Specification
 
-**Status:** Approved on 2026-12-17
+**Status:** Approved on 2026-12-17. On 2026-12-18: decisions Q9 to Q11 and the client issue in section 8 added; Q1's reason updated; Q7 now covers macOS. On 2026-12-20: the Windows output issue in section 8, decision Q12, and the confidence level note in section 9.1 added.
 
 **Source:** [Exam/ammeter-test-specification.md](../../Exam/ammeter-test-specification.md) and [its PDF version](../../Exam/ammeter-test-specification.pdf). The two contain the same requirements. If this document and the source disagree, the source wins.
 
@@ -117,6 +117,8 @@ Found by reading the code and running a temporary copy. None has been fixed yet.
 | The logger has no handler or level, so it never writes a log file. | `src/utils/logger.py` | Error reporting |
 | The sampling settings are empty and the ammeter settings are commented out. | `config/config.yaml` | SAMP-1 to SAMP-3, BON-8 |
 | The README names files that do not exist: `AmmeterTester.py`, `run_test.py` and `Ammeters/main.py`. | `README.md` | DEL-2 |
+| `request_current_from_ammeter` prints the reply but does not return it, has no timeout, and does not report errors: an empty reply only prints a message, and a refused connection or a reply that is not a number is not caught. (Added on 2026-12-18, at the user's decision.) | `Ammeters/client.py` | API-1, ERR-1 |
+| The Greenlee emulator prints `Ω`. On Windows, when output goes to a pipe or a file, Python writes it in cp1252, which has no `Ω`: the `print` fails, the emulator's server thread stops, and requests get an empty reply, then none. Running `python main.py` in a Windows console works, which hides the problem. The planned fix is to make `main.py` and the framework's emulator process write their output as UTF-8, without changing the emulator. (Added on 2026-12-20.) | `Ammeters/Greenlee_Ammeter.py` | SETUP-1, CON-3 |
 
 ## 9. Decisions
 
@@ -124,14 +126,18 @@ The exam does not answer these questions.
 
 | # | Question | Status | Decision |
 |---|---|---|---|
-| Q1 | Which ports are correct? | Decided | 5000 (Greenlee), 5001 (ENTES) and 5002 (CIRCUTOR), as in the README and config. `main.py` will be changed to match. Ports stay configurable, because macOS often already uses port 5000 (CON-3). |
+| Q1 | Which ports are correct? | Decided | 5000 (Greenlee), 5001 (ENTES) and 5002 (CIRCUTOR), as in the README and config. `main.py` will be changed to match. Ports stay configurable in `config.yaml`, because the exam asks for a configuration-driven approach (BON-8) and judges potential for extension and reuse (section 7, item 5). |
 | Q2 | Which CIRCUTOR command is correct? | Decided | `MEASURE_CIRCUTOR -get_measurement`, as in the README and config. The extra `-current` in the emulator is treated as a bug: remove it from `Ammeters/Circutor_Ammeter.py` and explain the fix in the documentation (CON-1). |
 | Q3 | What if count, duration and frequency conflict? | Decided | Accept any two and calculate the third. If all three are set and disagree, reject the configuration with a clear error. |
 | Q4 | How is reliability compared? | Decided | By relative precision, using the method in section 9.1. |
 | Q5 | Which bonus requirements are in scope? | Decided | All of them, after the core requirements are finished. |
 | Q6 | What if fewer than two of count, duration and frequency are set? | Decided | Reject the configuration with a clear error. The supplied `config.yaml` sets none, so we will add working values. |
-| Q7 | How should the emulator restart problem be handled? | Decided | During implementation, set `SO_REUSEADDR` before `bind` in `Ammeters/base_ammeter.py`, with a comment explaining the line. Apply it on Linux and macOS only, because on Windows it can let two running programs share a port. Replace the fixed 5-second sleep in `main.py` with a wait that ends when every emulator is ready. It must work on Linux and Windows (CON-3), and the documentation must explain the fix (CON-1). |
+| Q7 | How should the emulator restart problem be handled? | Decided | During implementation, set `SO_REUSEADDR` before `bind` in `Ammeters/base_ammeter.py`, with a comment explaining the line. Apply it on every system except Windows, because on Windows it can let two running programs share a port. Replace the fixed 5-second sleep in `main.py` with a wait that ends when every emulator is ready. It must work on Linux, macOS and Windows (CON-3), and the documentation must explain the fix (CON-1). On macOS, port 5000 is often taken by AirPlay Receiver; the README must explain this and how to avoid it (change the port in `config.yaml`, or turn off AirPlay Receiver). |
 | Q8 | Should `examples/run_tests.py` be fixed? | Decided | No. Leave it unchanged, because the README says not to use it. |
+| Q9 | What if duration × frequency is not a whole number of samples? | Decided | Round the count down and log a warning that gives the actual duration. For example, 2.5 s at 3 Hz gives 7 samples (2.333 s). |
+| Q10 | How much should the supplied code change? | Decided | Do not change the existing logic of the supplied code, except to fix a bug. New code may be added to existing files. |
+| Q11 | Should unused libraries be removed from `requirements.txt` (CON-2)? | Decided | No. Keep the supplied entries, and use these libraries where they fit, for example matplotlib for plots. Add every new package, such as pytest, to `requirements.txt`; do not create other requirements files. Read CON-2 as: add no package unless it is needed. |
+| Q12 | Must `config.yaml` support characters other than ASCII, such as Hebrew comments? | Decided | No. The supplied `load_config()` opens the file in the system's default encoding, which on Windows is not UTF-8, and it stays unchanged. `config.yaml` uses ASCII only, and the README says so. |
 
 ### 9.1 Reliability comparison method
 
@@ -148,7 +154,7 @@ Here s is the sample standard deviation, n is the number of samples, and MAD is 
 - **What is ranked:** each ammeter uses one measurement method, so ranking the ammeters also ranks the methods: Ohm's law (Greenlee), Hall effect (ENTES) and Rogowski coil integration (CIRCUTOR).
 - **Why relative values:** the ammeters work at very different scales, from about 0.03 A to 70 A, so their standard deviations cannot be compared directly.
 - **Why a robust value for ranking:** Greenlee divides by a random resistance, which sometimes produces very large readings. A few of these can dominate the standard deviation, and so the CV.
-- **Uncertain rankings:** calculate a 95% bootstrap confidence interval for each robust CV. If the intervals of the top two overlap, report that there is no clear winner.
+- **Uncertain rankings:** calculate a bootstrap confidence interval, 95% by default, for each robust CV. If the intervals of the top two overlap, report that there is no clear winner. The level can be changed in `config.yaml`, and the report states the level it used (added on 2026-12-20).
 - **Accuracy limit:** ISO 5725 separates trueness (closeness to the true value) from precision (closeness of repeated results). The emulators provide no true value, so only precision can be assessed. Reports must say so.
 - **Emulator limit:** each reading is a new random value, not a repeat measurement of one fixed current. The ranking therefore describes the emulators, not the real products.
 

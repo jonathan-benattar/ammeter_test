@@ -2,27 +2,27 @@
 
 A Python framework for testing three emulated ammeters (Greenlee, ENTES, CIRCUTOR). This is a take-home hiring exercise.
 
-## Specification
+## Specification and design
 
-Read the [specification](docs/specs/ammeter-test-specification.md) before designing or changing anything. It is imported here:
-
-@docs/specs/ammeter-test-specification.md
-
+- Build each milestone from the [design](docs/design/ammeter-test-design.md) and the [test plan](docs/design/test-plan.md). They already turn the requirements into decisions and tests.
+- Go back to the [specification](docs/specs/ammeter-test-specification.md) when a new question comes up, or when the design looks wrong or incomplete, to see what the requirement really asks.
 - Refer to requirements by ID (for example `SAMP-1`) in designs, tests and commit messages.
 - The files in `Exam/` are the original requirements. Do not edit them.
-- If a requirement is unclear, ask, then record the decision in the specification.
+- If a requirement is unclear, ask, then record the decision in section 9 of the specification. If the decision changes the design, update the design and the test plan as well.
 
 ## Process
 
 Work through these stages in order, and get the user's approval before moving to the next:
 
 1. Specification (approved)
-2. Design (next; not started)
-3. Implementation
-4. Testing
-5. Documentation and delivery
+2. Design (approved: [design](docs/design/ammeter-test-design.md) and [test plan](docs/design/test-plan.md))
+3. Implementation, in milestones M1 to M6 (see section 7 of the [test plan](docs/design/test-plan.md))
+4. Testing: run the whole test suite and check that CI passes on Linux, macOS and Windows
+5. Documentation and delivery (milestone M7)
 
 Do not change code until the specification and design are approved.
+
+Each milestone is one cycle: write its code and the tests the test plan lists for it, run every test written so far, review the changes in Meld, and deliver them in their own pull request on their own branch (for example `impl/m1-supplied-code-fixes`). Get the user's approval before starting the next milestone.
 
 ## Layout
 
@@ -31,6 +31,7 @@ Do not change code until the specification and design are approved.
 - `src/`: testing framework and utilities
 - `config/config.yaml`: test configuration
 - `docs/specs/`: specifications
+- `docs/design/`: design and test plan
 - `.claude/skills/deliver-to-github/`: skill for delivering the work to GitHub
 
 ## Commands
