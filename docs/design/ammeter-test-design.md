@@ -484,7 +484,7 @@ All libraries actually installed, with their versions, will be listed in the fin
 - Operating systems: `ubuntu-latest`, `macos-latest` and `windows-latest`. Python: 3.11, the minimum supported version, and the newest stable version, so that both ends of the supported range are tested.
 - Steps: check out the code, set up Python, `pip install -r requirements.txt`, run `pytest`, then run `python main.py` as a user would (SETUP-1). On Linux and Windows that last step uses the default ports. On macOS it passes `--config` with a copy of `config.yaml` whose ports are 5100 to 5102, written by that step of the workflow, so that it does not depend on whether port 5000 is free there; no extra file is added to the repository. The pytest suite needs no such change, because its tests always use free ports. If the tests fail, the plots and logs they wrote are uploaded with the result, to help find the cause.
 - The workflow can only read the repository (`permissions: contents: read`) and uses no secrets.
-- Shared machines are slower and less steady than a desktop. The real-time timing test (T-SAMP-5) therefore uses looser limits when it detects it is running in CI, and the report of the run says so.
+- Shared machines are slower and less steady than a desktop. The real-time timing test (T-SAMP-5) therefore uses looser limits when it detects it is running in CI, and the report of the run says so. On GitHub's macOS machines, which are virtual and whose sleeps wake tens of milliseconds late, it does not limit lateness at all; it still checks the run length, which shows that timing error does not build up.
 
 The workflow is the evidence for CON-3: the result shows on each pull request as passed or failed, for each operating system.
 
