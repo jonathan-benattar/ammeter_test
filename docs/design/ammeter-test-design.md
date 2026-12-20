@@ -100,7 +100,7 @@ Validation collects every problem before raising, so the user sees all of them a
 | all three | Accept if they agree within 1e-9 relative; otherwise reject and show all three values. |
 | fewer than two | Reject (Q6). |
 
-Further rules: count is an integer of at least 2, because a sample standard deviation needs two values; this also applies after rounding down. A product within 1e-9 of a whole number is treated as that whole number, so that 0.3 s × 10 Hz (2.9999999999999996 in floating point) gives 3 samples, not 2. Duration and frequency are positive and finite. Each ammeter may override the global sampling block; the override is resolved with the same rules.
+Further rules: count is an integer of at least 2, because a sample standard deviation needs two values; this also applies after rounding down. A product within 1e-9 of a whole number is treated as that whole number, so that 0.3 s × 10 Hz (2.9999999999999996 in floating point) gives 3 samples, not 2. Duration and frequency are positive and finite. Each ammeter may override the global sampling block; the override is resolved with the same rules. Keys in the override replace the same keys of the global block and the others are kept, so `measurements_count: 20` alone keeps the global frequency; a key set to `null` in the override removes the global value.
 
 The resolved values, not the raw ones, are stored in each run's metadata (RES-2).
 
@@ -447,7 +447,7 @@ Following Q10, existing logic in the supplied code changes only to fix a bug; ne
 | `requirements.txt` | Add `pytest>=7.0`, in the same style as the supplied entries; supplied entries unchanged | D10, Q11 |
 | `config/config.yaml` | Fill in the empty settings and uncomment the ammeters, keeping the supplied keys (section 5) | SAMP-1 to SAMP-3 and Q6 |
 | `README.md` | Correct the file names; add usage; explain the port 5000 conflict on macOS and how to avoid it; explain the difference between `src/testing/` and `tests/`; say that `config.yaml` must contain only ASCII characters | DEL-2, Q7, Q12 |
-| `.gitignore` | Add `results/` | D7 |
+| `.gitignore` | Add `/results/`, anchored to the repository root so that the `src/results/` package is not ignored | D7 |
 | Supplied Python files except `examples/run_tests.py` | Add English comments where the purpose is not obvious. Existing comments, including the Hebrew ones, stay as they are. | CON-5 |
 
 Logic left unchanged, though comments may be added where the purpose is not obvious (CON-5): `src/utils/Utils.py` and the emulator measurement code. Left entirely unchanged: `examples/run_tests.py` (Q8).
@@ -484,7 +484,7 @@ All libraries actually installed, with their versions, will be listed in the fin
 - Operating systems: `ubuntu-latest`, `macos-latest` and `windows-latest`. Python: 3.11, the minimum supported version, and the newest stable version, so that both ends of the supported range are tested.
 - Steps: check out the code, set up Python, `pip install -r requirements.txt`, run `pytest`, then run `python main.py` as a user would (SETUP-1). On Linux and Windows that last step uses the default ports. On macOS it passes `--config` with a copy of `config.yaml` whose ports are 5100 to 5102, written by that step of the workflow, so that it does not depend on whether port 5000 is free there; no extra file is added to the repository. The pytest suite needs no such change, because its tests always use free ports. If the tests fail, the plots and logs they wrote are uploaded with the result, to help find the cause.
 - The workflow can only read the repository (`permissions: contents: read`) and uses no secrets.
-- Shared machines are slower and less steady than a desktop. The real-time timing test (T-SAMP-5) therefore uses looser limits when it detects it is running in CI, and the report of the run says so.
+- Shared machines are slower and less steady than a desktop. The real-time timing test (T-SAMP-5) therefore uses looser limits when it detects it is running in CI, and the report of the run says so. On GitHub's macOS machines, which are virtual and whose sleeps wake tens of milliseconds late, it does not limit lateness at all; it still checks the run length, which shows that timing error does not build up.
 
 The workflow is the evidence for CON-3: the result shows on each pull request as passed or failed, for each operating system.
 

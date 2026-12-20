@@ -9,7 +9,8 @@ venv/
 .vscode/
 
 # Test output: runs, comparisons and logs (D7)
-results/
+# Anchored to the repository root, so the src/results/ package is not ignored.
+/results/
 
 # pytest
 .pytest_cache/
