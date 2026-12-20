@@ -138,6 +138,7 @@ The exam does not answer these questions.
 | Q10 | How much should the supplied code change? | Decided | Do not change the existing logic of the supplied code, except to fix a bug. New code may be added to existing files. |
 | Q11 | Should unused libraries be removed from `requirements.txt` (CON-2)? | Decided | No. Keep the supplied entries, and use these libraries where they fit, for example matplotlib for plots. Add every new package, such as pytest, to `requirements.txt`; do not create other requirements files. Read CON-2 as: add no package unless it is needed. |
 | Q12 | Must `config.yaml` support characters other than ASCII, such as Hebrew comments? | Decided | No. The supplied `load_config()` opens the file in the system's default encoding, which on Windows is not UTF-8, and it stays unchanged. `config.yaml` uses ASCII only, and the README says so. |
+| Q13 | Should `main.py` use different exit codes for different errors? | Decided | Use the same codes as the framework's command line: 0 when a reading was received from every ammeter; 1 when a request failed or the emulators did not start in time; 2 when the configuration cannot be used or a port is already in use. Only the kind of action matters to a caller (fix the input, or try again), so there is no code per error type; the message gives the details. `argparse` already exits with 2 for an invalid argument, so 2 now means invalid input throughout (added on 2026-12-20, during M1). |
 
 ### 9.1 Reliability comparison method
 

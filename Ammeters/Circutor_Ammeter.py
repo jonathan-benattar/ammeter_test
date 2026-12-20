@@ -3,10 +3,16 @@ from src.utils.Utils import generate_random_float
 
 
 class CircutorAmmeter(AmmeterEmulatorBase):
+    """
+    Emulates a CIRCUTOR ammeter, which uses a Rogowski coil: the current is
+    the integral of the coil's voltage over time, approximated here as a sum.
+    """
     @property
     def get_current_command(self) -> bytes:
         # Define the command to get the current from CIRCUTOR
-        return b'MEASURE_CIRCUTOR -get_measurement -current'
+        # The supplied command ended with an extra " -current" that the README
+        # and config.yaml do not have, so the documented command got no reply (Q2).
+        return b'MEASURE_CIRCUTOR -get_measurement'
 
     def measure_current(self) -> float:
         num_samples = 10
@@ -14,6 +20,7 @@ class CircutorAmmeter(AmmeterEmulatorBase):
         voltages = [generate_random_float(0.1, 1.0) for _ in range(num_samples)]  # Voltage values
 
         print(f"CIRCUTOR Ammeter - Voltages: {voltages}, Time Step: {time_step}s")
+        # Rectangle-rule integration of the voltage samples over time.
         current = sum(v * time_step for v in voltages)
         print(f"Current: {current}A")
         return current

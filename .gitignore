@@ -8,5 +8,11 @@ venv/
 .idea/
 .vscode/
 
-# Log files from test runs
-results/logs/
+# Test output: runs, comparisons and logs (D7)
+results/
+
+# pytest
+.pytest_cache/
+
+# Scratch files for manual runs, such as test configurations
+tmp/

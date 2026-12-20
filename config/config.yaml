@@ -1,24 +1,51 @@
-testing:
-  sampling:
-    measurements_count: NULL
-    total_duration_seconds: NULL
-    sampling_frequency_hz: NULL
+# Configuration of the ammeter testing framework.
+# Use ASCII characters only: the file is read in the system's default
+# encoding, which on Windows is not UTF-8 (Q12).
 
+testing:
+  sampling:                      # set any two of the three (Q3, Q6)
+    measurements_count: 50
+    total_duration_seconds: NULL
+    sampling_frequency_hz: 10
+  request_timeout_seconds: 1.0   # longest wait for one reading
+  max_consecutive_failures: 3    # failed readings in a row that stop a run
+
+emulators:
+  start: true                    # false: connect to ammeters that are already running
+  ready_timeout_seconds: 10      # longest wait for the emulators to accept connections
+
+# Each key is the ammeter's name: letters, digits, "_" and "-" only.
+# method: measurement method; defaults from the type.
 ammeters:
-#  greenlee:
-#    port: 5000
-#    command: "MEASURE_GREENLEE -get_measurement"
-#  entes:
-#    port: 5001
-#    command: "MEASURE_ENTES -get_data"
-#  circutor:
-#    port: 5002
-#    command: "MEASURE_CIRCUTOR -get_measurement"
+  greenlee:
+    port: 5000
+    command: "MEASURE_GREENLEE -get_measurement"
+    method: "Ohm's law"
+    type: greenlee               # kind of ammeter, and which emulator to start; defaults to the name above
+    host: localhost              # where the ammeter listens; defaults to localhost
+  entes:
+    port: 5001
+    command: "MEASURE_ENTES -get_data"
+    method: "Hall effect"
+  circutor:
+    port: 5002
+    command: "MEASURE_CIRCUTOR -get_measurement"
+    method: "Rogowski coil integration"
+    # sampling:                  # optional override for this ammeter only
+    #   measurements_count: 20
 
 analysis:
-  statistical_metrics:
+  statistical_metrics: [mean, median, std_dev, min, max]
+  reliability:
+    bootstrap_resamples: 2000
+    confidence_level: 0.95
+    seed: 12345
   visualization:
     enabled: true
-    plot_types:
+    plot_types: [time_series, histogram, comparison_boxplot, robust_cv, timing]
 
 result_management:
+  results_dir: results
+
+logging:
+  level: INFO

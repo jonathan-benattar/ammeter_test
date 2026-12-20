@@ -3,6 +3,10 @@ from src.utils.Utils import generate_random_float
 
 
 class EntesAmmeter(AmmeterEmulatorBase):
+    """
+    Emulates an ENTES ammeter, which uses the Hall effect: the current is the
+    measured magnetic field multiplied by a calibration factor.
+    """
     @property
     def get_current_command(self) -> bytes:
         # Define the command to get the current from ENTES
