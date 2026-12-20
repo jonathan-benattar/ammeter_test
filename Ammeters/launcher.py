@@ -3,14 +3,28 @@
 Used by ``main.py`` and, from milestone M4, by the framework, before and after
 they start the emulators:
 
+- ``EMULATOR_CLASSES`` maps each ammeter ``type`` in the configuration to the
+  emulator that serves it.
 - ``check_ports_free`` stops a start-up that would clash with another program.
 - ``wait_until_ready`` replaces the fixed sleep in the supplied ``main.py`` (Q7).
 """
 import time
-from typing import Iterable, List
+from typing import Dict, Iterable, List, Type
 
+from Ammeters.Circutor_Ammeter import CircutorAmmeter
+from Ammeters.Entes_Ammeter import EntesAmmeter
+from Ammeters.Greenlee_Ammeter import GreenleeAmmeter
+from Ammeters.base_ammeter import AmmeterEmulatorBase
 from Ammeters.client import open_connection
 from src.errors import AmmeterUnreachableError, ConfigError
+
+# The kinds of ammeter the framework can start, by the ``type`` given in
+# config.yaml. A new kind of emulator needs one line here (design, section 8).
+EMULATOR_CLASSES: Dict[str, Type[AmmeterEmulatorBase]] = {
+    "greenlee": GreenleeAmmeter,
+    "entes": EntesAmmeter,
+    "circutor": CircutorAmmeter,
+}
 
 # How long one connection attempt may take. On localhost a listening port
 # answers at once, so this only matters when nothing listens.
