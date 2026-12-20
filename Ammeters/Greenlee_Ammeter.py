@@ -3,6 +3,11 @@ from src.utils.Utils import generate_random_float
 
 
 class GreenleeAmmeter(AmmeterEmulatorBase):
+    """
+    Emulates a Greenlee ammeter, which uses Ohm's law: I = V / R.
+    A small random resistance gives a very large reading now and then, so
+    this ammeter's readings have a long tail.
+    """
     @property
     def get_current_command(self) -> bytes:
         # Define the command to get the current from Greenlee
