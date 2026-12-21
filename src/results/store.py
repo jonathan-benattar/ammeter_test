@@ -1,0 +1,302 @@
+"""Saving, loading and listing runs (RES-1 to RES-3; design, section 3.8).
+
+Each run is a directory, ``<results_dir>/runs/<run_id>/``, holding
+``run.json`` (metadata and figures) and ``readings.csv`` (one row per sample).
+
+Saving is all or nothing (D5): a run is written to a temporary directory,
+which is then renamed. A save that fails leaves nothing behind and never
+touches earlier runs.
+"""
+import dataclasses
+import io
+import json
+import logging
+import math
+import os
+import re
+import secrets
+import shutil
+from datetime import date, datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, Optional, Tuple, Union
+
+import pandas as pd
+
+from src.errors import ResultStoreError
+from src.results.models import (
+    COUNT, FIGURE, MAPPING, NUMBER, READINGS_DTYPES, RUN_FORMAT, SAMPLES_FILE, SCHEMA_VERSION,
+    TEXT, TIME, TestRun, readings_frame)
+
+_log = logging.getLogger(__name__)
+
+RUN_FILE = "run.json"
+_TMP_PREFIX = ".tmp-"
+
+# UTC start time, ammeter name, random hex digits (D4). An ID must match this
+# before it is used in a path, so an ID such as "../x" cannot read files
+# outside the runs directory.
+_RUN_ID_PATTERN = re.compile(r"\d{8}T\d{6}Z-[A-Za-z0-9_-]+-[0-9a-f]{6}")
+_RANDOM_BYTES = 3   # 6 hexadecimal digits
+
+# With 16.7 million random parts for each second and ammeter, repeated
+# collisions mean that something is wrong. Stop instead of looping forever.
+_MAX_ID_ATTEMPTS = 100
+
+# What reading a damaged file can raise: text that is not JSON, CSV or UTF-8,
+# or a wrong value (all ValueErrors), a number too large to convert, or JSON
+# nested too deep for the parser.
+_DAMAGED = (ValueError, OverflowError, RecursionError)
+
+
+class ResultStore:
+    """The runs saved under one results directory."""
+
+    def __init__(self, results_dir: Union[str, Path]):
+        self.runs_dir = Path(results_dir) / "runs"
+
+    # --- saving (RES-1, RES-2) ----------------------------------------------
+
+    def save(self, run: TestRun) -> TestRun:
+        """Save ``run`` under a new unique ID, and return it with that ID set.
+
+        Raises ``ResultStoreError`` if it cannot be saved; nothing is left
+        behind, and earlier runs are unchanged.
+        """
+        tmp_dir: Optional[Path] = None
+        try:
+            self.runs_dir.mkdir(parents=True, exist_ok=True)
+            run_id, tmp_dir = self._reserve_id(run)
+            run = dataclasses.replace(run, run_id=run_id)
+            _write_json(tmp_dir / RUN_FILE, run.metadata())
+            _write_readings(tmp_dir / SAMPLES_FILE, readings_frame(run.samples))
+            # os.rename, unlike shutil.move or os.replace, refuses to replace
+            # an existing run.
+            os.rename(tmp_dir, self.runs_dir / run_id)
+        except BaseException as err:
+            # BaseException, so that Ctrl+C also leaves no partial run behind.
+            if tmp_dir is not None:
+                shutil.rmtree(tmp_dir, ignore_errors=True)
+            if isinstance(err, ResultStoreError) or not isinstance(err, Exception):
+                raise
+            raise ResultStoreError(
+                f"cannot save the run of {run.ammeter.name} in {self.runs_dir}: {err}") from err
+        return run
+
+    def _reserve_id(self, run: TestRun) -> Tuple[str, Path]:
+        """Choose an unused ID; return it with its new, empty temporary directory.
+
+        Creating the temporary directory reserves the ID: ``mkdir`` fails if
+        it exists, so two processes cannot both hold the same ID. The check for
+        a finished run comes after it, because only the holder of the
+        temporary directory can create that run.
+        """
+        started = datetime.fromisoformat(run.started_at).astimezone(timezone.utc)
+        prefix = f"{started:%Y%m%dT%H%M%SZ}-{run.ammeter.name}"
+        for _ in range(_MAX_ID_ATTEMPTS):
+            run_id = f"{prefix}-{secrets.token_hex(_RANDOM_BYTES)}"
+            tmp_dir = self.runs_dir / f"{_TMP_PREFIX}{run_id}"
+            try:
+                tmp_dir.mkdir()
+            except FileExistsError:
+                continue
+            if not (self.runs_dir / run_id).exists():
+                return run_id, tmp_dir
+            tmp_dir.rmdir()
+        raise ResultStoreError(
+            f"cannot find an unused run ID for {prefix} in {self.runs_dir} "
+            f"after {_MAX_ID_ATTEMPTS} attempts")
+
+    # --- retrieval (RES-3) --------------------------------------------------
+
+    def load(self, run_id: str) -> Dict[str, Any]:
+        """Return a saved run, equal to ``TestRun.to_dict()`` of the run that was saved."""
+        run = self._load_metadata(run_id)
+        path = self.runs_dir / run_id / SAMPLES_FILE
+        try:
+            readings = _read_readings(path)
+            # A file cut off between two lines still reads without an error, so
+            # compare it with the counts in run.json.
+            taken, good = _sample_count(run), run["statistics"]["n"]
+            if (len(readings), readings["value_a"].count()) != (taken, good):
+                raise ValueError(f"expected {taken} samples with {good} readings, got "
+                                 f"{len(readings)} with {readings['value_a'].count()}")
+            run["readings"] = readings
+        except (OSError, *_DAMAGED) as err:
+            raise ResultStoreError(f"cannot load run {run_id}: {path}: {err}") from err
+        return run
+
+    def list(self, name: Optional[str] = None, type: Optional[str] = None,
+             since: Union[str, date, datetime, None] = None) -> pd.DataFrame:
+        """Return a table of the saved runs, oldest first, one row per run.
+
+        ``name`` and ``type`` keep only that ammeter or kind of ammeter.
+        ``since`` keeps runs started at or after that date or time, which is
+        taken as UTC unless it says otherwise. ``samples`` counts the samples
+        taken, including failed ones.
+
+        A run that cannot be read is skipped with a warning, so that one
+        damaged run does not hide the others.
+        """
+        rows = []
+        for run_id in self._run_ids():
+            try:
+                run = self._load_metadata(run_id)
+                rows.append({
+                    "run_id": run_id,
+                    "name": run["ammeter"]["name"],
+                    "type": run["ammeter"]["type"],
+                    "started_at": pd.Timestamp(datetime.fromisoformat(run["started_at"])),
+                    "samples": _sample_count(run),
+                    "status": run["status"],
+                    "mean": run["statistics"]["mean"],
+                    "robust_cv": run["consistency"]["robust_cv"],
+                })
+            except ResultStoreError as err:
+                _log.warning("skipping a run: %s", err)
+
+        table = pd.DataFrame(rows, columns=["run_id", "name", "type", "started_at", "samples",
+                                            "status", "mean", "robust_cv"])
+        # Set the types explicitly, so that they are the same when the table is
+        # empty or every figure in a column is undefined (null in run.json, nan
+        # in the table).
+        table["started_at"] = pd.to_datetime(table["started_at"], utc=True)
+        table = table.astype({"samples": "int64", "mean": "float64", "robust_cv": "float64"})
+        if name is not None:
+            table = table[table["name"] == name]
+        if type is not None:
+            table = table[table["type"] == type]
+        if since is not None:
+            start = pd.Timestamp(since)
+            start = start.tz_localize("UTC") if start.tzinfo is None else start.tz_convert("UTC")
+            table = table[table["started_at"] >= start]
+        return table.sort_values(["started_at", "run_id"], ignore_index=True)
+
+    def _run_ids(self):
+        """IDs of the saved runs. Anything else in the directory is ignored,
+        including a temporary directory left by a process killed while saving."""
+        try:
+            return [entry.name for entry in self.runs_dir.iterdir()
+                    if _RUN_ID_PATTERN.fullmatch(entry.name)]
+        except FileNotFoundError:
+            return []   # nothing has been saved yet
+        except OSError as err:
+            raise ResultStoreError(f"cannot list the runs in {self.runs_dir}: {err}") from err
+
+    def _load_metadata(self, run_id: str) -> Dict[str, Any]:
+        """Read and check ``run.json``."""
+        if not _RUN_ID_PATTERN.fullmatch(run_id):
+            raise ResultStoreError(
+                f"{run_id!r} is not a run ID; expected the form 20261217T101500Z-greenlee-3fa9c1")
+        run_dir = self.runs_dir / run_id
+        if not run_dir.is_dir():
+            raise ResultStoreError(f"run {run_id} not found in {self.runs_dir}")
+        path = run_dir / RUN_FILE
+        try:
+            run = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, *_DAMAGED) as err:
+            raise ResultStoreError(f"cannot load run {run_id}: {path}: {err}") from err
+        version = run.get("schema_version") if isinstance(run, dict) else None
+        if version != SCHEMA_VERSION:
+            raise ResultStoreError(
+                f"cannot load run {run_id}: {path}: schema_version must be {SCHEMA_VERSION}, "
+                f"got {version!r}")
+        try:
+            _check_format(run, RUN_FORMAT)
+            if run["run_id"] != run_id:
+                raise ValueError(f"it holds the run {run['run_id']!r}")
+        except ValueError as err:
+            raise ResultStoreError(f"cannot load run {run_id}: {path} is damaged: {err}") from err
+        return run
+
+
+def _check_format(value: Any, expected: Union[str, Dict[str, Any]], where: str = "") -> None:
+    """Raise ``ValueError``, naming the entry, if ``value`` does not fit ``expected``.
+
+    ``expected`` is ``RUN_FORMAT`` or a part of it. Entries it does not know
+    are ignored.
+    """
+    if isinstance(expected, dict):
+        if not isinstance(value, dict):
+            raise ValueError(f"{where}: expected a mapping, got {value!r:.40}")
+        for key, part in expected.items():
+            entry = f"{where}.{key}" if where else key
+            if key not in value:
+                raise ValueError(f"{entry}: is missing")
+            _check_format(value[key], part, entry)
+    elif not _FITS[expected](value):
+        raise ValueError(f"{where}: expected {expected}, got {value!r:.40}")
+
+
+def _is_count(value: Any) -> bool:
+    # type(), because True is an int too. The upper limit keeps the sum of two
+    # counts within the list table's int64 column.
+    return type(value) is int and 0 <= value < 2 ** 62
+
+
+def _is_number(value: Any) -> bool:
+    try:
+        return type(value) in (int, float) and math.isfinite(value)
+    except OverflowError:   # a whole number too large for a float
+        return False
+
+
+def _is_time(value: Any) -> bool:
+    try:
+        datetime.fromisoformat(value)
+    except (TypeError, ValueError):   # not text, or not a time
+        return False
+    return True
+
+
+_FITS = {
+    TEXT: lambda value: isinstance(value, str),
+    TIME: _is_time,
+    COUNT: _is_count,
+    NUMBER: _is_number,
+    FIGURE: lambda value: value is None or _is_number(value),
+    MAPPING: lambda value: isinstance(value, dict),
+}
+
+
+def _sample_count(run: Dict[str, Any]) -> int:
+    """Number of samples taken, including failed ones."""
+    return run["statistics"]["n"] + run["errors"]["failed_samples"]
+
+
+def _write_json(path: Path, data: Dict[str, Any]) -> None:
+    # newline="\n" gives the same file on every system. allow_nan=False,
+    # because nan and inf are not valid JSON and other programs reject them.
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        json.dump(data, f, indent=2, ensure_ascii=False, allow_nan=False)
+        f.write("\n")
+
+
+def _write_readings(path: Path, readings: pd.DataFrame) -> None:
+    readings.to_csv(path, index=False, encoding="utf-8", lineterminator="\n")
+
+
+def _read_readings(path: Path) -> pd.DataFrame:
+    """Read the table back exactly as ``readings_frame`` built it.
+
+    The cells are read as text and converted here, because pandas' own number
+    parsing can change the last digit in some versions, and because it would
+    also turn text such as "NA" into a missing value.
+    """
+    text = path.read_bytes().decode("utf-8")
+    # A complete file ends with a newline. Without this check, a file cut off
+    # inside its last number would load with a wrong value.
+    if not text.endswith("\n"):
+        raise ValueError("the last line is incomplete")
+    cells = pd.read_csv(io.StringIO(text), dtype=str, keep_default_na=False)
+    if list(cells.columns) != list(READINGS_DTYPES):
+        raise ValueError(f"expected the columns {', '.join(READINGS_DTYPES)}, "
+                         f"got {', '.join(cells.columns)}")
+    convert = {
+        "int64": int,
+        "float64": lambda text: float(text) if text else math.nan,   # empty: a failed reading
+        "object": lambda text: text or None,                         # empty: no error
+    }
+    return pd.DataFrame({
+        column: pd.Series([convert[dtype](text) for text in cells[column]], dtype=dtype)
+        for column, dtype in READINGS_DTYPES.items()
+    })

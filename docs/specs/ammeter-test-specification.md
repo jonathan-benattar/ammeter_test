@@ -1,6 +1,6 @@
 # Ammeter Testing Framework: Specification
 
-**Status:** Approved on 2026-12-17. On 2026-12-18: decisions Q9 to Q11 and the client issue in section 8 added; Q1's reason updated; Q7 now covers macOS. On 2026-12-20: the Windows output issue in section 8, decision Q12, and the confidence level note in section 9.1 added.
+**Status:** Approved on 2026-12-17. On 2026-12-18: decisions Q9 to Q11 and the client issue in section 8 added; Q1's reason updated; Q7 now covers macOS. On 2026-12-20: the Windows output issue in section 8, decisions Q12 and Q13, and the confidence level note in section 9.1 added. On 2026-12-21: decision Q14 added, and the two coefficient of variation formulas in section 9.1 changed to match it.
 
 **Source:** [Exam/ammeter-test-specification.md](../../Exam/ammeter-test-specification.md) and [its PDF version](../../Exam/ammeter-test-specification.pdf). The two contain the same requirements. If this document and the source disagree, the source wins.
 
@@ -139,6 +139,7 @@ The exam does not answer these questions.
 | Q11 | Should unused libraries be removed from `requirements.txt` (CON-2)? | Decided | No. Keep the supplied entries, and use these libraries where they fit, for example matplotlib for plots. Add every new package, such as pytest, to `requirements.txt`; do not create other requirements files. Read CON-2 as: add no package unless it is needed. |
 | Q12 | Must `config.yaml` support characters other than ASCII, such as Hebrew comments? | Decided | No. The supplied `load_config()` opens the file in the system's default encoding, which on Windows is not UTF-8, and it stays unchanged. `config.yaml` uses ASCII only, and the README says so. |
 | Q13 | Should `main.py` use different exit codes for different errors? | Decided | Use the same codes as the framework's command line: 0 when a reading was received from every ammeter; 1 when a request failed or the emulators did not start in time; 2 when the configuration cannot be used or a port is already in use. Only the kind of action matters to a caller (fix the input, or try again), so there is no code per error type; the message gives the details. `argparse` already exits with 2 for an invalid argument, so 2 now means invalid input throughout (added on 2026-12-20, during M1). |
+| Q14 | How are the coefficients of variation calculated when readings are negative? | Decided | Divide by the absolute value of the median or mean. An ammeter connected in reverse gives negative readings; dividing by a negative median would give it a negative robust CV, which would rank as the most reliable however scattered the readings are. Results for positive readings, which are all the emulators give, do not change (added on 2026-12-21, during M3). |
 
 ### 9.1 Reliability comparison method
 
@@ -146,8 +147,8 @@ Applies to BON-2 to BON-6.
 
 | Statistic | Formula | Use | Basis |
 |---|---|---|---|
-| Robust coefficient of variation | 1.4826 × MAD / median | **Ranks the ammeters; lowest is most reliable** | NIST handbook advice to use MAD for long-tailed data |
-| Coefficient of variation (CV) | s / mean | Reported for reference | Common practice |
+| Robust coefficient of variation | 1.4826 × MAD / \|median\| | **Ranks the ammeters; lowest is most reliable** | NIST handbook advice to use MAD for long-tailed data |
+| Coefficient of variation (CV) | s / \|mean\| | Reported for reference | Common practice |
 | Standard uncertainty of the mean | s / √n | Reported with each mean | GUM (JCGM 100:2008), Type A evaluation |
 
 Here s is the sample standard deviation, n is the number of samples, and MAD is the median absolute deviation from the median.

@@ -24,6 +24,8 @@ Do not change code until the specification and design are approved.
 
 Each milestone is one cycle: write its code and the tests the test plan lists for it, run every test written so far, review the changes in Meld, and deliver them in their own pull request on their own branch (for example `impl/m1-supplied-code-fixes`). Get the user's approval before starting the next milestone.
 
+At the end of each milestone, update its Status in the milestone table (section 7 of the [test plan](docs/design/test-plan.md)), in the same pull request.
+
 ## Layout
 
 - `main.py`: starts the emulators

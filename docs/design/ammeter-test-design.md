@@ -1,6 +1,6 @@
 # Ammeter Testing Framework: Design
 
-**Status:** Approved on 2026-12-20
+**Status:** Approved on 2026-12-20. On 2026-12-21, during M3: the CV formulas (Q14), the `undefined_reasons` and `duration_s` entries of `run.json`, how the result store handles missing or damaged runs, and the steps for adding a statistic updated.
 
 **Based on:** the approved [specification](../specs/ammeter-test-specification.md). Requirements are referred to by their IDs there. Decisions made in this document are numbered D1, D2, and so on. The test plan is in a separate document: [test-plan.md](test-plan.md).
 
@@ -222,14 +222,15 @@ One `TestRun` structure for every ammeter type (API-2). Saved as JSON, with a `s
   "statistics": {"n": 100, "mean": 0.91, "median": 0.11, "std_dev": 2.3,
                  "min": 0.01, "max": 21.4},
   "consistency": {"robust_cv": 1.2, "cv": 2.5, "sem": 0.23, "mad": 0.08},
-  "timing": {"mean_lateness_s": 0.0004, "max_lateness_s": 0.0021,
+  "undefined_reasons": {},
+  "timing": {"duration_s": 10.0075, "mean_lateness_s": 0.0004, "max_lateness_s": 0.0021,
              "achieved_frequency_hz": 9.99},
   "errors": {"failed_samples": 0, "by_type": {}},
   "samples_file": "readings.csv"
 }
 ```
 
-The figures above are illustrative. The status is `completed`, `completed_with_errors` (some readings failed) or `aborted`. The name of the computer running the tests is not stored, because results may be committed to the public repository. The ammeter's `host` is stored; the committed sample results use `localhost`.
+The figures above are illustrative. `undefined_reasons` gives the reason for each figure under `statistics` or `consistency` that is `null`, for example `{"cv": "the mean is zero"}` (section 3.7). The status is `completed`, `completed_with_errors` (some readings failed) or `aborted`. `RUN_FORMAT`, in the same file, states what each entry holds; the result store checks every `run.json` it reads against it (section 3.8). The name of the computer running the tests is not stored, because results may be committed to the public repository. The ammeter's `host` is stored; the committed sample results use `localhost`.
 
 ### 3.7 Analysis (`src/analysis/`)
 
@@ -242,11 +243,11 @@ Pure functions over a sequence of readings, built on numpy and scipy from the su
 | mean, median, min, max | `numpy.mean`, `numpy.median`, `numpy.min`, `numpy.max` |
 | std_dev | sample standard deviation, `numpy.std(..., ddof=1)` (n − 1) |
 | mad | `scipy.stats.median_abs_deviation` (raw, without scaling) |
-| robust_cv | `median_abs_deviation(..., scale="normal")` / median. The `normal` scale multiplies by 1.482602..., the exact value that section 9.1 rounds to 1.4826. |
-| cv | std_dev / mean |
+| robust_cv | `median_abs_deviation(..., scale="normal")` / \|median\|. The `normal` scale multiplies by 1.482602..., the exact value that section 9.1 rounds to 1.4826. |
+| cv | std_dev / \|mean\| |
 | sem | std_dev / √n |
 
-Only successful readings are used. When a figure is undefined (fewer than two readings, or a median or mean of zero) it is stored as `null` and the report says why, instead of failing or dividing by zero.
+Only successful readings are used. When a figure is undefined (fewer than two readings, a median or mean of zero, or readings so large that the calculation overflows) it is stored as `null`, with the reason under `undefined_reasons`, and the report says why, instead of failing or dividing by zero. The two CVs divide by the absolute value of the median or mean (specification, Q14): a reversed current would otherwise give a negative CV, which would rank as the most reliable.
 
 `reliability.py` (BON-3 to BON-5), following section 9.1 of the specification:
 
@@ -277,7 +278,7 @@ results/
     logs/
 ```
 
-**D4. Run IDs** have the form `20261217T101500Z-greenlee-3fa9c1`: the UTC start time, the ammeter name and 6 random hexadecimal digits from `secrets.token_hex`. They sort by time, can be read at a glance, contain no characters that Windows forbids in file names (ammeter names are limited to letters, digits, `_` and `-`, section 5), and do not depend on a counter file that could be damaged. Random digits alone do not guarantee uniqueness, so the store also checks: if a directory with the ID already exists, a new random part is drawn (RES-1). Comparison IDs use the same form with `compare` in place of the ammeter name.
+**D4. Run IDs** have the form `20261217T101500Z-greenlee-3fa9c1`: the UTC start time, the ammeter name and 6 random hexadecimal digits from `secrets.token_hex`. They sort by time, can be read at a glance, contain no characters that Windows forbids in file names (ammeter names are limited to letters, digits, `_` and `-`, section 5), and do not depend on a counter file that could be damaged. Random digits alone do not guarantee uniqueness, so the store also checks: if a directory with the ID already exists, a new random part is drawn (RES-1). Creating the temporary directory (D5) reserves the ID, so two programs saving at the same moment cannot take the same one. After 100 IDs in a row that are already taken, the save fails with an error instead of trying forever. Comparison IDs use the same form with `compare` in place of the ammeter name.
 
 **D5. Saving is all or nothing.** A run is written to a temporary directory `results/runs/.tmp-<run_id>/` and then renamed to its final name with `os.rename`, which refuses to replace an existing run. On Linux and macOS the rename is atomic; on Windows it is a single move within the same folder, which in practice either happens or not. If anything fails before the rename, the temporary directory is deleted and earlier runs are untouched. When listing runs, the store ignores directories that start with `.tmp-`; such a directory can only be left behind if the process is killed mid-save.
 
@@ -285,7 +286,7 @@ results/
 
 `readings.csv` is written and read with pandas (`DataFrame.to_csv` and `read_csv`).
 
-Retrieval (RES-3): `store.load(run_id)` returns the run's dictionary, with its readings as a pandas `DataFrame` under `readings`. `store.list(name=None, type=None, since=None)` returns a `DataFrame` with one row per stored run (ID, ammeter, start time, sample count, status, mean, robust CV), which can be sorted and filtered directly. `framework.compare(run_ids)` compares stored runs, not just fresh ones.
+Retrieval (RES-3): `store.load(run_id)` returns the run's dictionary, with its readings as a pandas `DataFrame` under `readings`. `store.list(name=None, type=None, since=None)` returns a `DataFrame` with one row per stored run (ID, ammeter name and type, start time, sample count, status, mean, robust CV), oldest first, which can be sorted and filtered directly. A run that cannot be read is skipped with a warning, so that one damaged run does not hide the others. `since` is a date or a time, taken as UTC unless it gives a time zone. `load` accepts only text in the form of a run ID, so it cannot read files outside `results/runs/`, and it raises `ResultStoreError` if the run is missing or damaged: when an entry of `run.json` is missing or of the wrong kind (section 3.6), or when `readings.csv` is cut off or does not hold the number of samples that `run.json` gives. `framework.compare(run_ids)` compares stored runs, not just fresh ones.
 
 **D7. `results/` is not committed.** It is added to `.gitignore`. A chosen set of sample results is copied to `docs/sample-results/` and committed (DEL-3).
 
@@ -363,6 +364,7 @@ AmmeterTestError
 | One reading fails | sampler | recorded in the sample; run continues |
 | Several readings in a row fail | sampler | run stops with status `aborted`; the readings so far are saved |
 | Saving fails | store | `ResultStoreError`; the temporary directory is removed; earlier runs untouched |
+| A stored run is missing or damaged | store | loading it raises `ResultStoreError` naming the run; listing skips it with a warning |
 | A plot cannot be drawn | reporting | warning naming the plot; the run and its other outputs are still saved |
 
 Each message says which ammeter, port or file was involved and what was expected, for example: `greenlee (localhost:5000): no reply within 1.0 s`. The client knows only the host and port, so its messages give those (`localhost:5000: no reply within 1.0 s`); `TcpAmmeter` adds the ammeter's name in front. The underlying exception is kept as the cause (`raise ... from err`) and written to the log.
@@ -496,7 +498,7 @@ New code follows CON-5 as well: a comment wherever the purpose or reason is not 
 |---|---|
 | An ammeter with the same TCP protocol | a block under `ammeters:` in `config.yaml`. Only a new *kind* of emulator also needs one line in `EMULATOR_CLASSES` |
 | An ammeter with another protocol (serial, HTTP) | a class with a `read()` method |
-| A statistic | a function in `src/analysis/statistics.py` and a key in `statistical_metrics` |
+| A statistic | a field in `Statistics` and its calculation in `analyse()`, in `src/analysis/statistics.py`; and its name in `STATISTICAL_METRICS` in `src/utils/config.py`, so that `statistical_metrics` accepts it; and an entry in `RUN_FORMAT` in `src/results/models.py`, with a higher `SCHEMA_VERSION` |
 | A plot | a function in `src/reporting/plots.py` and a name in `plot_types` |
 | A fault | a mode in `FaultyEmulator` |
 

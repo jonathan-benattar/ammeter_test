@@ -1,6 +1,6 @@
 # Ammeter Testing Framework: Test Plan
 
-**Status:** Approved on 2026-12-20
+**Status:** Approved on 2026-12-20. On 2026-12-21, during M3: T-RES-5, more cases in T-ANL-2 and T-RES-1 to T-RES-4, and the milestone status column added; `src/__init__.py`, which no milestone covered, assigned to M4.
 
 **Based on:** the approved [specification](../specs/ammeter-test-specification.md) and the [design](ammeter-test-design.md). This plan says how each requirement's "Done when" check will be shown to pass. Its tests are written and run milestone by milestone, alongside the code they check (section 7). The Testing stage then runs the whole suite.
 
@@ -39,11 +39,11 @@ Data: `[1, 2, 3, 4, 100]`
 | minimum | 1 |
 | maximum | 100 |
 | MAD | 1 |
-| robust CV = 1.4826 × MAD / median | 0.4942 |
-| CV = s / mean | 1.9826 |
+| robust CV = 1.4826 × MAD / \|median\| | 0.4942 |
+| CV = s / \|mean\| | 1.9826 |
 | standard uncertainty of the mean = s / √n | 19.5064 |
 
-The CV is four times the robust CV here, because the single outlier inflates the standard deviation. The tests also cover edge cases: a single value, all values equal, a median of zero, and an empty list.
+The CV is four times the robust CV here, because the single outlier inflates the standard deviation. The tests also cover edge cases: a single value, all values equal, a median of zero, a mean of zero, negative values, values so large that a sum overflows, and an empty list.
 
 ## 3. Traceability
 
@@ -62,8 +62,8 @@ Every requirement in the specification, the design section that meets it, and th
 | ANL-1 | 3.7 | T-ANL-1 | the five values match section 2 |
 | RES-1 | 3.8 | T-RES-1, T-RES-2 | saved runs never share an ID; a save that fails part-way leaves no new directory and earlier runs unchanged |
 | RES-2 | 3.6 | T-RES-3 | a saved run contains the ammeter name and type, start and end time, and the resolved sampling settings |
-| RES-3 | 3.8 | T-RES-4 | a run saved and loaded by ID is equal to the original; two stored runs can be compared |
-| ERR-1 | 4 | T-CFG-2, T-SAMP-6, T-ERR-1 to T-ERR-7 | each situation gives its own error type and a message that names the ammeter or setting |
+| RES-3 | 3.8 | T-RES-4, T-RES-5 | a run saved and loaded by ID is equal to the original; two stored runs can be compared |
+| ERR-1 | 4 | T-CFG-2, T-SAMP-6, T-RES-2, T-RES-5, T-ERR-1 to T-ERR-7 | each situation gives its own error type and a message that names the ammeter, setting or run |
 | BON-1 | 3.9 | T-BON-1 | each plot type is written as a non-empty PNG |
 | BON-2 | 3.7, 3.9 | T-ANL-2, T-API-2 | the figures are correct, and every run's `run.json` and report contain robust CV, CV, and the mean with its standard uncertainty |
 | BON-3 | 3.9 | T-BON-3 | one comparison report lists all three ammeters |
@@ -108,17 +108,18 @@ All but T-SAMP-5 use a fake clock and a fake ammeter.
 | ID | Case |
 |---|---|
 | T-ANL-1 | Mean, median, standard deviation, minimum and maximum of the known data set. |
-| T-ANL-2 | MAD, robust CV, CV and standard uncertainty of the known data set; `null` with a reason for a single value, a median of zero and an empty list. |
+| T-ANL-2 | MAD, robust CV, CV and standard uncertainty of the known data set; `null` with a reason for a single value, a median of zero, a mean of zero, a sum that overflows and an empty list. Negative readings give the same positive CVs as positive ones. |
 | T-BON-5 | Bootstrap with a fixed seed gives the same interval twice. Three clearly separated data sets name the right winner and its method. Two near-identical data sets report "no clear winner". A run with an undefined robust CV is listed with its reason but not ranked. With fewer than two rankable runs, the report says that no ranking is possible and names no winner. |
 
 ### Result store
 
 | ID | Case |
 |---|---|
-| T-RES-1 | 1,000 runs of the same ammeter saved within the same second all get distinct IDs. With the random part forced to repeat (patched `secrets.token_hex`), the second save draws a new ID instead of failing or overwriting. *(Random digits alone do not guarantee uniqueness; see design, D4.)* |
-| T-RES-2 | A write that fails part-way (simulated by making the CSV writer raise) raises `ResultStoreError`, leaves no run directory and no `.tmp-` directory, and an earlier run still loads unchanged. |
-| T-RES-3 | A saved `run.json` contains the metadata listed under RES-2. |
-| T-RES-4 | Save, then load by ID: equal to the dictionary `run_test` returned, readings included. `list` filters by ammeter name, by type and by date. `list` returns a pandas `DataFrame`, and loaded readings come back as a `DataFrame` equal to the saved ones. Comparing two stored runs by ID gives the same result as comparing them in memory. Comparing two runs of the same ammeter works, and runs with different sampling settings produce a note in the report. |
+| T-RES-1 | 1,000 runs of the same ammeter saved within the same second all get distinct IDs *(slow)*. With the random part forced to repeat (patched `secrets.token_hex`), the second save draws a new ID instead of failing or overwriting; an ID that another process is saving is not used either; and if no unused ID can be found, the save fails with an error. The ID gives the start time in UTC. *(Random digits alone do not guarantee uniqueness; see design, D4.)* |
+| T-RES-2 | A write that fails part-way (simulated by making the CSV writer raise) raises `ResultStoreError`; so does a results directory that cannot be used. A failed save, or one stopped with Ctrl+C, leaves no run directory and no `.tmp-` directory, and an earlier run still loads unchanged. |
+| T-RES-3 | A saved `run.json` contains the metadata listed under RES-2, the timing summary, and the reason for each undefined figure. An undefined timing figure is stored as `null`. |
+| T-RES-4 | Save, then load by ID: equal to the dictionary `run_test` returned, readings included. `list` filters by ammeter name, by type and by date, and shows the oldest run first. `list` returns a pandas `DataFrame`, and loaded readings come back as a `DataFrame` equal to the saved ones. Comparing two stored runs by ID gives the same result as comparing them in memory. Comparing two runs of the same ammeter works, and runs with different sampling settings produce a note in the report. |
+| T-RES-5 | Loading an unknown ID, text that is not a run ID (such as `../runs`), or a run whose `run.json` or `readings.csv` is missing, invalid, cut off or holds an impossible value raises `ResultStoreError` naming the ID. Every entry of `run.json` is tried in turn, removed and with values of the wrong kind. `list` skips a damaged run with a warning and still shows the others, and ignores leftover `.tmp-` directories. |
 
 ### Errors (ERR-1, BON-7)
 
@@ -163,15 +164,15 @@ After the tests pass, one comparison run is taken with the committed configurati
 
 The implementation is delivered in seven milestones. Each one adds its code together with the tests from section 4 that check it, and leaves the repository working: every test written so far passes, on Linux, macOS and Windows. Each milestone is reviewed in Meld and offered to `main` in its own pull request, on its own branch (for example `impl/m1-supplied-code-fixes`).
 
-| # | Milestone | Code | Requirements | Tests |
-|---|---|---|---|---|
-| M1 | Fix the supplied code so `main.py` works | `src/errors.py`; `Ammeters/client.py` (D11); `Ammeters/base_ammeter.py` (Q7); `Ammeters/Circutor_Ammeter.py` (Q2); `Ammeters/launcher.py`: `check_ports_free` and `wait_until_ready`; `main.py`; `config/config.yaml`; `src/utils/logger.py`; the `Dict` import in `src/testing/test_framework.py`; `src/simulation/faults.py`; `pytest.ini`; `requirements.txt`; `.gitignore`; `.github/workflows/tests.yml` (D12) | SETUP-1; the client part of ERR-1; BON-7; the CON-1 fixes | T-SETUP-1, T-SETUP-2, T-ERR-1, T-ERR-1b, T-ERR-2 to T-ERR-4, the `main.py` part of T-ERR-7 |
-| M2 | Configuration and sampling | `load_settings()` and the settings classes in `src/utils/config.py`; `EMULATOR_CLASSES` in `Ammeters/launcher.py`, needed to check `type`; `src/testing/ammeter.py`; `src/testing/sampler.py`; `Sample` in `src/results/models.py`, which the sampler returns; `.gitignore`, anchored so that `src/results/` is not ignored | SAMP-1 to SAMP-4; the configuration part of ERR-1; BON-8 for ammeters and sampling | T-CFG-1, T-CFG-2 (except an unknown ammeter name), T-CFG-3 (except the command line), T-CFG-4, T-SAMP-1 to T-SAMP-6 |
-| M3 | Analysis and the result store | `src/analysis/statistics.py`; the rest of `src/results/models.py`; `src/results/store.py` | ANL-1; BON-2 (the figures); BON-6; RES-1; RES-2; RES-3 (save, load and list) | T-ANL-1, T-ANL-2, T-RES-1 to T-RES-3, T-RES-4 (except comparison, and with a run built in the test instead of one from `run_test`) |
-| M4 | End-to-end framework: all core requirements met | `run_test()` and `run_all()` in `src/testing/test_framework.py`; the emulator child process (D1); `src/reporting/text.py` run reports; `src/__main__.py` with `run`, `list` and `show` | API-1; API-2; BON-2 (in run reports); the rest of ERR-1 | T-API-1, T-API-2, T-ERR-5, T-ERR-6, the framework part of T-ERR-7, the rest of T-CFG-2 and T-CFG-3, the part of T-RES-4 that compares a loaded run with what `run_test` returned |
-| M5 | Comparison and reliability | `src/analysis/reliability.py`; `compare()`; the comparison report; `python -m src compare` | BON-3; BON-4; BON-5; the comparison part of RES-3 | T-BON-3, T-BON-5, the comparison part of T-RES-4 |
-| M6 | Visualization and fault simulation from the command line | `src/reporting/plots.py`; `--simulate-fault` | BON-1; BON-8 for outputs; BON-7 from the command line | T-BON-1, T-BON-8, T-ERR-8 |
-| M7 | Documentation and delivery | `README.md`; `docs/examiner-summary.md`; `docs/sample-results/` (section 5); T-SAMP-5 limits tuned from real CI figures | SETUP-2; CON-1 explanations; DEL-1 to DEL-5 | review against section 6 of the specification |
+| # | Milestone | Status | Code | Requirements | Tests |
+|---|---|---|---|---|---|
+| M1 | Fix the supplied code so `main.py` works | Done ([PR #4](https://github.com/jonathan-benattar/ammeter_test/pull/4)) | `src/errors.py`; `Ammeters/client.py` (D11); `Ammeters/base_ammeter.py` (Q7); `Ammeters/Circutor_Ammeter.py` (Q2); `Ammeters/launcher.py`: `check_ports_free` and `wait_until_ready`; `main.py`; `config/config.yaml`; `src/utils/logger.py`; the `Dict` import in `src/testing/test_framework.py`; `src/simulation/faults.py`; `pytest.ini`; `requirements.txt`; `.gitignore`; `.github/workflows/tests.yml` (D12) | SETUP-1; the client part of ERR-1; BON-7; the CON-1 fixes | T-SETUP-1, T-SETUP-2, T-ERR-1, T-ERR-1b, T-ERR-2 to T-ERR-4, the `main.py` part of T-ERR-7 |
+| M2 | Configuration and sampling | Done ([PR #5](https://github.com/jonathan-benattar/ammeter_test/pull/5)) | `load_settings()` and the settings classes in `src/utils/config.py`; `EMULATOR_CLASSES` in `Ammeters/launcher.py`, needed to check `type`; `src/testing/ammeter.py`; `src/testing/sampler.py`; `Sample` in `src/results/models.py`, which the sampler returns; `.gitignore`, anchored so that `src/results/` is not ignored | SAMP-1 to SAMP-4; the configuration part of ERR-1; BON-8 for ammeters and sampling | T-CFG-1, T-CFG-2 (except an unknown ammeter name), T-CFG-3 (except the command line), T-CFG-4, T-SAMP-1 to T-SAMP-6 |
+| M3 | Analysis and the result store | Done | `src/analysis/statistics.py`; the rest of `src/results/models.py`; `src/results/store.py` | ANL-1; BON-2 (the figures); BON-6; RES-1; RES-2; RES-3 (save, load and list); the result store part of ERR-1 | T-ANL-1, T-ANL-2, T-RES-1 to T-RES-3, T-RES-4 (except comparison, and with a run built in the test instead of one from `run_test`), T-RES-5 |
+| M4 | End-to-end framework: all core requirements met | Not started | `run_test()` and `run_all()` in `src/testing/test_framework.py`; the emulator child process (D1); `src/reporting/text.py` run reports; `src/__main__.py` with `run`, `list` and `show`; `src/__init__.py`, which makes `src` a regular package | API-1; API-2; BON-2 (in run reports); the rest of ERR-1 | T-API-1, T-API-2, T-ERR-5, T-ERR-6, the framework part of T-ERR-7, the rest of T-CFG-2 and T-CFG-3, the part of T-RES-4 that compares a loaded run with what `run_test` returned |
+| M5 | Comparison and reliability | Not started | `src/analysis/reliability.py`; `compare()`; the comparison report; `python -m src compare` | BON-3; BON-4; BON-5; the comparison part of RES-3 | T-BON-3, T-BON-5, the comparison part of T-RES-4 |
+| M6 | Visualization and fault simulation from the command line | Not started | `src/reporting/plots.py`; `--simulate-fault` | BON-1; BON-8 for outputs; BON-7 from the command line | T-BON-1, T-BON-8, T-ERR-8 |
+| M7 | Documentation and delivery | Not started | `README.md`; `docs/examiner-summary.md`; `docs/sample-results/` (section 5); T-SAMP-5 limits tuned from real CI figures | SETUP-2; CON-1 explanations; DEL-1 to DEL-5 | review against section 6 of the specification |
 
 Each milestone depends on the one before it:
 
