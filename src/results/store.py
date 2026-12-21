@@ -4,7 +4,7 @@ See section 3.8 of the design.
 
 Each run is a directory, ``<results_dir>/runs/<run_id>/``, holding
 ``run.json`` (metadata and figures), ``readings.csv`` (one row per sample) and,
-when the framework saves it, ``report.md`` (the report). A comparison is saved
+when the framework saves it, ``report.md`` (the report) and ``plots/``. A comparison is saved
 in the same way, as ``<results_dir>/comparisons/<comparison_id>/``.
 
 Saving is all or nothing (D5): a run or comparison is written to a temporary
@@ -38,6 +38,7 @@ _log = logging.getLogger(__name__)
 RUN_FILE = "run.json"
 COMPARISON_FILE = "comparison.json"
 REPORT_FILE = "report.md"
+PLOTS_DIR = "plots"
 _TMP_PREFIX = ".tmp-"
 
 # UTC start time, ammeter name, random hex digits (D4). An ID must match this
@@ -81,7 +82,8 @@ class ResultStore:
             raise ResultStoreError(f"cannot save runs in {self.runs_dir}: {err}") from err
 
     def save(self, run: TestRun,
-             report: Optional[Callable[[Dict[str, Any]], str]] = None) -> TestRun:
+             report: Optional[Callable[[Dict[str, Any]], str]] = None,
+             plots: Optional[Callable[[Dict[str, Any], Path], None]] = None) -> TestRun:
         """Save ``run`` under a new unique ID, and return it with that ID set.
 
         ``report``, if given, turns the run's dictionary into the text of
@@ -89,6 +91,8 @@ class ResultStore:
         names the run ID, which is chosen here. If the report cannot be
         made, the run is saved without it, with a warning: the readings cannot
         be taken again, but a report can be made from them at any time.
+        ``plots``, if given, draws the run's plots in the directory it is
+        given, and is treated in the same way.
 
         Raises ``ResultStoreError`` if it cannot be saved; nothing is left
         behind, and earlier runs are unchanged.
@@ -102,13 +106,18 @@ class ResultStore:
             if report is not None:
                 _write_report(tmp_dir / REPORT_FILE, f"run {run_id}",
                               lambda: report(run.to_dict()))
+            if plots is not None:
+                _draw_plots(tmp_dir / PLOTS_DIR, f"run {run_id}",
+                            lambda directory: plots(run.to_dict(), directory))
         return run
 
     def save_comparison(self, comparison: Comparison,
-                        report: Optional[Callable[[Dict[str, Any]], str]] = None) -> Comparison:
+                        report: Optional[Callable[[Dict[str, Any]], str]] = None,
+                        plots: Optional[Callable[[Dict[str, Any], Path], None]] = None
+                        ) -> Comparison:
         """Save ``comparison`` under a new unique ID, and return it with that ID set.
 
-        Works like ``save()``, including what happens if the report cannot be made.
+        Works like ``save()``, including what happens if the report or the plots cannot be made.
         """
         created = datetime.fromisoformat(comparison.created_at)
         with self._new_directory(self.comparisons_dir, created, _COMPARISON_NAME,
@@ -119,6 +128,9 @@ class ResultStore:
             if report is not None:
                 _write_report(tmp_dir / REPORT_FILE, f"comparison {comparison_id}",
                               lambda: report(comparison.to_dict()))
+            if plots is not None:
+                _draw_plots(tmp_dir / PLOTS_DIR, f"comparison {comparison_id}",
+                            lambda directory: plots(comparison.to_dict(), directory))
         return comparison
 
     @contextmanager
@@ -343,6 +355,23 @@ def _write_report(path: Path, what: str, make_report: Callable[[], str]) -> None
         path.unlink(missing_ok=True)   # it may be incomplete
         _log.warning("the report of %s could not be made, so it is saved without one: %s: %s",
                      what, type(err).__name__, err)
+
+
+def _draw_plots(directory: Path, what: str, draw_function: Callable[[Path], None]) -> None:
+    """Let ``draw_function`` fill ``directory``, or warn that plots of ``what`` are missing.
+
+    ``draw_function`` deals with a single plot that fails. This is for anything else,
+    such as a plotting library that cannot be loaded.
+    """
+    try:
+        directory.mkdir()
+        draw_function(directory)
+        if not any(directory.iterdir()):   # none was chosen, or none could be drawn
+            directory.rmdir()
+    except Exception as err:   # whatever it is, it must not cost the results
+        _log.warning("the plots of %s could not be made, so it is saved without them: %s: %s",
+                     what, type(err).__name__, err)
+        shutil.rmtree(directory, ignore_errors=True)
 
 
 def _write_csv(path: Path, table: pd.DataFrame) -> None:

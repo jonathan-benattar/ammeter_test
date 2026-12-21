@@ -1,4 +1,5 @@
-"""The command line, "python -m src": T-ERR-6, and the command-line parts of T-CFG-2, T-CFG-3 and T-ERR-7.
+"""The command line, "python -m src": T-ERR-6, T-ERR-8, T-BON-8, and the command-line parts
+of T-CFG-2, T-CFG-3 and T-ERR-7.
 
 Runs that start emulators use a subprocess, as a user would; the rest call
 main() directly, which is faster.
@@ -13,8 +14,10 @@ import pytest
 import src.__main__ as cli
 from Ammeters.Entes_Ammeter import EntesAmmeter
 from conftest import COMMANDS, REPO_ROOT, framework_config, free_ports, subprocess_env
+from src.errors import ConfigError
 from src.results.store import ResultStore
-from src.simulation.faults import FaultyEmulator
+from src.simulation.faults import FAULT_MODES, FaultyEmulator
+from src.testing.test_framework import AmmeterTestFramework
 from test_store import make_run
 
 
@@ -102,6 +105,93 @@ def test_port_in_use_exits_with_2(in_tmp_path, capsys):
         other_program.listen()
         assert cli.main(["run", "--config", str(framework_config(in_tmp_path, ports))]) == 2
     assert str(ports["entes"]) in capsys.readouterr().err
+
+
+# ----------------------------------------------------------------- T-ERR-8 ---
+
+# The error each fault mode causes, for modes that make every reading fail.
+FAULT_ERRORS = {"empty": "EmptyReplyError", "garbage": "InvalidReplyError",
+                "non_finite": "InvalidReplyError", "delay": "AmmeterTimeoutError"}
+
+
+# Simulates each fault for two ammeters; expects its error in both reports, exit code 1, and the fault named in
+# the output and the logs. With "none", expects a normal run.
+@pytest.mark.parametrize("mode", ["none", *FAULT_ERRORS])
+def test_simulated_fault(tmp_path, mode):
+    config = framework_config(tmp_path, dict(zip(["greenlee", "entes"], free_ports(2))), testing={
+        "sampling": {"measurements_count": 5, "sampling_frequency_hz": 50},
+        "request_timeout_seconds": 0.4})
+    result = run_cli("run", "--simulate-fault", mode, "--config", config, cwd=tmp_path)
+    assert result.returncode == (0 if mode == "none" else 1), result.stderr
+    assert "Traceback" not in result.stderr
+    assert f"simulate the fault: {mode}" in result.stdout
+    store = ResultStore(tmp_path / "results")
+    runs = [store.load(run_id) for run_id in store.list()["run_id"]]
+    assert [run["ammeter"]["name"] for run in runs] == ["greenlee", "entes"]
+    for run in runs:
+        assert run["status"] == ("completed" if mode == "none" else "aborted")
+        assert run["errors"]["by_type"] == ({} if mode == "none" else {FAULT_ERRORS[mode]: 3})
+        report = (store.runs_dir / run["run_id"] / "report.md").read_text(encoding="utf-8")
+        assert mode == "none" or f"| {FAULT_ERRORS[mode]} | 3 (first: " in report
+    logs = tmp_path / "results" / "logs"
+    for log in ("*_greenlee.log", "*_entes.log", "emulators.log"):
+        [path] = logs.glob(log)
+        assert f"the fault: {mode}" in path.read_text(encoding="utf-8")
+
+
+# Simulates intermittent faults with the default number of samples; expects every kind of error, yet a run that
+# finishes: a late reply must not make the next reading fail too.
+def test_simulated_intermittent_faults(tmp_path):
+    config = framework_config(tmp_path, {"entes": free_ports(1)[0]}, testing={
+        "sampling": {"measurements_count": 50, "sampling_frequency_hz": 200},
+        "request_timeout_seconds": 0.4})
+    result = run_cli("run", "--simulate-fault", "intermittent", "--config", config, cwd=tmp_path)
+    assert result.returncode == 1, result.stderr
+    [run_id] = saved_runs(tmp_path)["run_id"]
+    run = ResultStore(tmp_path / "results").load(run_id)
+    assert run["status"] == "completed_with_errors"
+    assert run["errors"]["failed_samples"] == 11   # fixed by the seed
+    assert set(run["errors"]["by_type"]) == set(FAULT_ERRORS.values())
+    assert run["readings"]["error"][0] is not None
+
+
+# Asks for a fault while the emulators are not started, and for an unknown one; expects exit code 2, a clear
+# message, and nothing measured.
+def test_fault_that_cannot_be_simulated(in_tmp_path, capsys):
+    config = str(framework_config(in_tmp_path, emulators={"start": False}))
+    assert cli.main(["run", "--simulate-fault", "empty", "--config", config]) == 2
+    captured = capsys.readouterr()
+    assert "emulators.start: true" in captured.err and captured.out == ""
+    with pytest.raises(SystemExit) as caught:
+        cli.main(["run", "--simulate-fault", "explode", "--config", config])
+    assert caught.value.code == 2
+    assert "intermittent" in capsys.readouterr().err   # the message lists the modes
+    with pytest.raises(ConfigError, match=f"'explode'; choose from {', '.join(FAULT_MODES)}"):
+        AmmeterTestFramework(str(framework_config(in_tmp_path)), simulate_fault="explode")
+    assert saved_runs(in_tmp_path).empty
+
+
+# ----------------------------------------------------------------- T-BON-8 ---
+
+# Adds a second Greenlee, and changes the sampling and the plots, all in the configuration; expects that
+# ammeter tested with those settings.
+def test_configuration_alone_adds_an_ammeter(tmp_path):
+    ports = dict(zip([*COMMANDS, "greenlee_2"], free_ports(4)))
+    ammeters = {name: {"port": port, "type": name.split("_")[0],
+                       "command": COMMANDS[name.split("_")[0]]} for name, port in ports.items()}
+    for count, plot_types in [(4, ["histogram"]), (6, ["timing", "time_series"])]:
+        config = framework_config(
+            tmp_path, ammeters=ammeters,
+            testing={"sampling": {"measurements_count": count, "sampling_frequency_hz": 100}},
+            analysis={"visualization": {"plot_types": plot_types}})
+        result = run_cli("run", "--ammeter", "greenlee_2", "--config", config, cwd=tmp_path)
+        assert result.returncode == 0, result.stderr
+        assert result.stderr == ""
+        last = saved_runs(tmp_path).iloc[-1]
+        assert (last["name"], last["type"], last["samples"]) == ("greenlee_2", "greenlee", count)
+        run_dir = tmp_path / "results" / "runs" / last["run_id"]
+        assert {path.stem for path in (run_dir / "plots").iterdir()} == set(plot_types)
+    assert len(saved_runs(tmp_path)) == 2
 
 
 # --------------------------------------------------------- T-CFG-2, T-CFG-3 ---
