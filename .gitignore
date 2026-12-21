@@ -17,3 +17,6 @@ venv/
 
 # Scratch files for manual runs, such as test configurations
 tmp/
+
+# Personal notes for interviews about the project; not published
+/private/

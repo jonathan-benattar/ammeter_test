@@ -1,0 +1,51 @@
+{
+  "schema_version": 1,
+  "run_id": "20261221T204158Z-entes-9a0fe8",
+  "status": "completed",
+  "ammeter": {
+    "name": "entes",
+    "type": "entes",
+    "method": "Hall effect",
+    "host": "localhost",
+    "port": 5001,
+    "command": "MEASURE_ENTES -get_data"
+  },
+  "started_at": "2026-12-21T20:41:58.929585+00:00",
+  "finished_at": "2026-12-21T20:42:48.929725+00:00",
+  "sampling": {
+    "count": 5000,
+    "duration_s": 50.0,
+    "frequency_hz": 100.0,
+    "request_timeout_s": 1.0
+  },
+  "environment": {
+    "python": "3.11.18",
+    "platform": "Linux-5.15.0-202-generic-x86_64-with-glibc2.35"
+  },
+  "statistics": {
+    "n": 5000,
+    "mean": 69.31308047852549,
+    "median": 60.1047992396734,
+    "std_dev": 41.99364388252461,
+    "min": 5.892211301595291,
+    "max": 196.83972849732464
+  },
+  "consistency": {
+    "robust_cv": 0.6981940237640462,
+    "cv": 0.6058545312458741,
+    "sem": 0.5938798071213226,
+    "mad": 28.30483531245248
+  },
+  "undefined_reasons": {},
+  "timing": {
+    "duration_s": 50.000140058997204,
+    "mean_lateness_s": 0.00015629139911034145,
+    "max_lateness_s": 0.005800217000068386,
+    "achieved_frequency_hz": 99.99971988279025
+  },
+  "errors": {
+    "failed_samples": 0,
+    "by_type": {}
+  },
+  "samples_file": "readings.csv"
+}

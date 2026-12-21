@@ -1,0 +1,51 @@
+{
+  "schema_version": 1,
+  "run_id": "20261221T204249Z-circutor-003973",
+  "status": "completed",
+  "ammeter": {
+    "name": "circutor",
+    "type": "circutor",
+    "method": "Rogowski coil integration",
+    "host": "localhost",
+    "port": 5002,
+    "command": "MEASURE_CIRCUTOR -get_measurement"
+  },
+  "started_at": "2026-12-21T20:42:49.598102+00:00",
+  "finished_at": "2026-12-21T20:43:39.598245+00:00",
+  "sampling": {
+    "count": 5000,
+    "duration_s": 50.0,
+    "frequency_hz": 100.0,
+    "request_timeout_s": 1.0
+  },
+  "environment": {
+    "python": "3.11.18",
+    "platform": "Linux-5.15.0-202-generic-x86_64-with-glibc2.35"
+  },
+  "statistics": {
+    "n": 5000,
+    "mean": 0.03003304788676292,
+    "median": 0.029100566728938765,
+    "std_dev": 0.0151654992729025,
+    "min": 0.0030395718560615585,
+    "max": 0.07516820712094657
+  },
+  "consistency": {
+    "robust_cv": 0.6255233972595291,
+    "cv": 0.5049603799815037,
+    "sem": 0.00021447254751898027,
+    "mad": 0.012277794498925888
+  },
+  "undefined_reasons": {},
+  "timing": {
+    "duration_s": 50.000143053999636,
+    "mean_lateness_s": 0.00015674326815933454,
+    "max_lateness_s": 0.0027512780035579,
+    "achieved_frequency_hz": 99.9997138928193
+  },
+  "errors": {
+    "failed_samples": 0,
+    "by_type": {}
+  },
+  "samples_file": "readings.csv"
+}

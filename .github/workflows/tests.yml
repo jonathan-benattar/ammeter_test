@@ -42,6 +42,11 @@ jobs:
         # those in the workspace, so that the last step can upload them.
         run: pytest --basetemp=test-output
 
+      # Print the real-time sampling figures (T-SAMP-5), which pytest hides
+      # when a test passes, so that its limits can be checked against them.
+      - name: Show the sampling timing figures
+        run: pytest tests/test_sampler.py::test_real_timing_stays_within_tolerance -s -q
+
       # SETUP-1: run main.py as a user would. On macOS, port 5000 is often
       # taken by AirPlay Receiver, so use a copy of the configuration on
       # ports 5100 to 5102 there.
