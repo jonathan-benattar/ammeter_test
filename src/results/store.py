@@ -1,7 +1,8 @@
 """Saving, loading and listing runs (RES-1 to RES-3; design, section 3.8).
 
 Each run is a directory, ``<results_dir>/runs/<run_id>/``, holding
-``run.json`` (metadata and figures) and ``readings.csv`` (one row per sample).
+``run.json`` (metadata and figures), ``readings.csv`` (one row per sample) and,
+when the framework saves it, ``report.md`` (the report).
 
 Saving is all or nothing (D5): a run is written to a temporary directory,
 which is then renamed. A save that fails leaves nothing behind and never
@@ -16,9 +17,10 @@ import os
 import re
 import secrets
 import shutil
+import tempfile
 from datetime import date, datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple, Union
+from typing import Any, Callable, Dict, Optional, Tuple, Union
 
 import pandas as pd
 
@@ -30,6 +32,7 @@ from src.results.models import (
 _log = logging.getLogger(__name__)
 
 RUN_FILE = "run.json"
+REPORT_FILE = "report.md"
 _TMP_PREFIX = ".tmp-"
 
 # UTC start time, ammeter name, random hex digits (D4). An ID must match this
@@ -56,8 +59,27 @@ class ResultStore:
 
     # --- saving (RES-1, RES-2) ----------------------------------------------
 
-    def save(self, run: TestRun) -> TestRun:
+    def check_usable(self) -> None:
+        """Raise ``ResultStoreError`` if no run can be saved here.
+
+        Called before measuring, so that the readings of a long run are not
+        lost because of a wrong or protected directory.
+        """
+        try:
+            self.runs_dir.mkdir(parents=True, exist_ok=True)
+            os.rmdir(tempfile.mkdtemp(prefix=_TMP_PREFIX, dir=self.runs_dir))
+        except OSError as err:
+            raise ResultStoreError(f"cannot save runs in {self.runs_dir}: {err}") from err
+
+    def save(self, run: TestRun,
+             report: Optional[Callable[[Dict[str, Any]], str]] = None) -> TestRun:
         """Save ``run`` under a new unique ID, and return it with that ID set.
+
+        ``report``, if given, turns the run's dictionary into the text of
+        ``report.md``. It is a function, not the text, because the report
+        names the run ID, which is chosen here. If the report cannot be
+        made, the run is saved without it, with a warning: the readings cannot
+        be taken again, but a report can be made from them at any time.
 
         Raises ``ResultStoreError`` if it cannot be saved; nothing is left
         behind, and earlier runs are unchanged.
@@ -69,6 +91,8 @@ class ResultStore:
             run = dataclasses.replace(run, run_id=run_id)
             _write_json(tmp_dir / RUN_FILE, run.metadata())
             _write_readings(tmp_dir / SAMPLES_FILE, readings_frame(run.samples))
+            if report is not None:
+                _write_report(tmp_dir / REPORT_FILE, run, report)
             # os.rename, unlike shutil.move or os.replace, refuses to replace
             # an existing run.
             os.rename(tmp_dir, self.runs_dir / run_id)
@@ -269,6 +293,16 @@ def _write_json(path: Path, data: Dict[str, Any]) -> None:
     with open(path, "w", encoding="utf-8", newline="\n") as f:
         json.dump(data, f, indent=2, ensure_ascii=False, allow_nan=False)
         f.write("\n")
+
+
+def _write_report(path: Path, run: TestRun, report: Callable[[Dict[str, Any]], str]) -> None:
+    """Write the report, or warn that the run has none."""
+    try:
+        path.write_bytes(report(run.to_dict()).encode("utf-8"))
+    except Exception as err:   # whatever it is, it must not cost the readings
+        path.unlink(missing_ok=True)   # it may be incomplete
+        _log.warning("the report of run %s could not be made, so the run is saved without it: "
+                     "%s: %s", run.run_id, type(err).__name__, err)
 
 
 def _write_readings(path: Path, readings: pd.DataFrame) -> None:

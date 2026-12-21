@@ -13,6 +13,7 @@ from Ammeters.client import request_current_from_ammeter
 from Ammeters.launcher import check_ports_free, wait_until_ready
 from src.errors import AmmeterError, ConfigError
 from src.utils.config import load_config
+from src.utils.console import use_utf8_output
 
 # Starts the three supplied emulators, requests one reading from each, and
 # prints it (SETUP-1). Ports and commands come from config/config.yaml (Q1);
@@ -103,7 +104,11 @@ def build_settings(config_path) -> Tuple[Dict[str, AmmeterSetting], List[str]]:
         if command is None:
             command_bytes = default.command
         elif isinstance(command, str) and command:
-            command_bytes = command.encode("utf-8")
+            try:
+                command_bytes = command.encode("utf-8")
+            except UnicodeEncodeError as err:   # half of a surrogate pair, such as "\udce9"
+                raise ConfigError(f"{config_path}: ammeters.{name}.command: contains a character "
+                                  f"that UTF-8 cannot write, got {command!r}") from err
         else:
             raise ConfigError(
                 f"{config_path}: ammeters.{name}.command: must be non-empty text, got {command!r}")
@@ -140,18 +145,6 @@ EMULATOR_RUNNERS = {
     "entes": run_entes_emulator,
     "circutor": run_circutor_emulator,
 }
-
-
-def use_utf8_output() -> None:
-    """Write standard output and standard error as UTF-8.
-
-    The Greenlee emulator prints "Ω". On Windows, when output goes to a pipe
-    or a file, Python's default encoding is cp1252, which has no "Ω": the
-    print fails and stops the emulator's server thread.
-    """
-    for stream in (sys.stdout, sys.stderr):
-        if hasattr(stream, "reconfigure"):
-            stream.reconfigure(encoding="utf-8")
 
 
 def main(argv: Optional[List[str]] = None) -> int:

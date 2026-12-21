@@ -1,6 +1,6 @@
 # Ammeter Testing Framework: Design
 
-**Status:** Approved on 2026-12-20. On 2026-12-21, during M3: the CV formulas (Q14), the `undefined_reasons` and `duration_s` entries of `run.json`, how the result store handles missing or damaged runs, and the steps for adding a statistic updated.
+**Status:** Approved on 2026-12-20. On 2026-12-21, during M3: the CV formulas (Q14), the `undefined_reasons` and `duration_s` entries of `run.json`, how the result store handles missing or damaged runs, and the steps for adding a statistic updated. On 2026-12-21, during M4: what a run report always shows (3.9), command-line sampling values and `--config` (3.12), how the emulator process ends and how characters that UTF-8 cannot write are shown (3.3), the constructor's `sampling` argument (3.5), what is logged when something fails (3.11 and section 4), the logs CI uploads (D12), the steps for adding an ammeter or a statistic (3.2 and section 8), `src/utils/console.py` (section 2), where a report shows the status and what happens if a report cannot be made (3.8, 3.9 and section 4), commands kept exactly as written (section 5), one log file per test (3.11), and the check of the results directory before measuring (3.8 and section 4) updated.
 
 **Based on:** the approved [specification](../specs/ammeter-test-specification.md). Requirements are referred to by their IDs there. Decisions made in this document are numbered D1, D2, and so on. The test plan is in a separate document: [test-plan.md](test-plan.md).
 
@@ -68,6 +68,7 @@ src/
     utils/
         config.py               added: load_settings() and settings classes; load_config() unchanged
         logger.py               changed: handlers and level
+        console.py              new: UTF-8 output, used by main.py and the command line
         Utils.py                unchanged: its purpose is obvious, so it needs no comments
 config/config.yaml              changed: working values
 requirements.txt                added: pytest; supplied entries unchanged (section 7)
@@ -86,7 +87,7 @@ README.md                       changed: correct file names, usage (DEL-2)
 
 ### 3.1 Configuration (`src/utils/config.py`)
 
-The supplied `load_config(path)` is kept unchanged and still reads the YAML. A new `load_settings(path)`, added to the same file, calls it, validates the result and returns frozen data classes (`Settings`, `SamplingSettings`, `AmmeterSpec`, and so on). The rest of the code reads only these classes, never the raw dictionary.
+The supplied `load_config(path)` is kept unchanged and still reads the YAML. A new `load_settings(path, override)`, added to the same file, calls it, validates the result and returns frozen data classes (`Settings`, `SamplingSettings`, `AmmeterSpec`, and so on). The rest of the code reads only these classes, never the raw dictionary. The optional `override` holds the sampling values from the command line (section 3.12).
 
 Validation collects every problem before raising, so the user sees all of them at once. Each message names the YAML path, for example `testing.sampling.sampling_frequency_hz: must be a positive number, got -5`. It raises `ConfigError` (ERR-1).
 
@@ -96,7 +97,7 @@ Validation collects every problem before raising, so the user sees all of them a
 |---|---|
 | count and frequency | duration = count / frequency |
 | count and duration | frequency = count / duration |
-| duration and frequency | count = duration × frequency, rounded down to a whole number (Q9). If it had to be rounded, a warning gives the requested and the actual duration, for example "2.5 s at 3 Hz gives 7.5 samples; taking 7 samples, 2.333 s". |
+| duration and frequency | count = duration × frequency, rounded down to a whole number (Q9). If it had to be rounded, a warning gives the requested and the actual duration, for example "2.5 s at 3 Hz gives 7.5 samples; taking 7 samples, 2.333 s". The framework shows it; `list` and `show`, which take no samples, do not. |
 | all three | Accept if they agree within 1e-9 relative; otherwise reject and show all three values. |
 | fewer than two | Reject (Q6). |
 
@@ -131,15 +132,16 @@ It connects, sends the command, reads until the emulator closes the connection, 
 
 **D11. The supplied client function is fixed, not duplicated.** As supplied, `request_current_from_ammeter` prints the reply but does not return it, has no timeout, and does not report errors in a way a caller can act on. It cannot do what the framework needs, so it is treated as a bug (specification, section 8) and fixed in place: there is one client, used by both `main.py` and the framework. The function no longer prints, because the framework calls it for every sample; `main.py` prints the value it returns, in the same wording as before (`Received current measurement from port 5000: ... A`), and prints the error message if a request fails.
 
-**Adding an ammeter** that speaks the same protocol needs only a new entry in `config.yaml` (BON-8). A device with a different protocol needs a new class with a `read()` method; nothing else changes.
+**Adding an ammeter** that speaks the same protocol needs only a new entry in `config.yaml` (BON-8). A device with a different protocol needs a new class with a `read()` method, and `AmmeterTestFramework` must create it in place of `TcpAmmeter`; the sampling, analysis, storage and reports do not change.
 
 ### 3.3 Emulator launcher (`Ammeters/launcher.py`)
 
 - `EMULATOR_CLASSES`: maps the ammeter `type` in the configuration (`greenlee`, `entes`, `circutor`) to the emulator classes. Used by the framework.
 - `check_ports_free(host, ports)`: tries to connect to each port, and raises `ConfigError` naming any port where something already answers. Used by both `main.py` and the framework, before they start the emulators.
-- `wait_until_ready(host, ports, timeout)`: tries to connect to each port until all accept or the timeout expires. This replaces the fixed 5-second sleep (Q7). A probe connection sends nothing, so the emulator closes it without measuring. Used by both `main.py` and the framework.
+- `wait_until_ready(host, ports, timeout, still_running)`: tries to connect to each port until all accept or the timeout expires. The optional `still_running` tells it whether the emulators' process still exists, so that it can give up at once if not. This replaces the fixed 5-second sleep (Q7). A probe connection sends nothing, so the emulator closes it without measuring. Used by both `main.py` and the framework.
+- `EmulatorProcess(emulators, log_path)`: runs emulators in a child process, with `start()` and `stop()` (D1, below). Used by the framework only.
 
-**D1. The framework starts the emulators in a separate process.** When `emulators.start` is true, the framework starts one child process (Python `multiprocessing`, which works on Linux, macOS and Windows) that runs all configured emulators in threads. The child's output goes to `results/logs/emulators.log`, written as UTF-8 (see "Output is written as UTF-8" below). It is started once, when the first run needs it, and stopped when the framework is closed (at the end of the command, or when a `with AmmeterTestFramework(...)` block ends), so a comparison of three ammeters starts the emulators only once.
+**D1. The framework starts the emulators in a separate process.** When `emulators.start` is true, the framework starts one child process (Python `multiprocessing`, which works on Linux, macOS and Windows) that runs all configured emulators in threads. The child's output goes to `results/logs/emulators.log`, written as UTF-8 (see "Output is written as UTF-8" below). It is started once, when the first run needs it, and stopped when the framework is closed (at the end of the command, or when a `with AmmeterTestFramework(...)` block ends), so a comparison of three ammeters starts the emulators only once. The child process also ends by itself if the program that started it is killed, or ends without closing the framework, so the ports are not left in use. Because the child is a new Python process, a script that uses the framework must do so under `if __name__ == "__main__":`.
 
 Before starting the emulators, the framework calls `check_ports_free`. If something already answers on a port (for example `main.py` still running), it stops with an error instead of starting anyway; otherwise `wait_until_ready` would succeed against the other program, and the run would measure the wrong thing.
 
@@ -147,13 +149,13 @@ Before starting the emulators, the framework calls `check_ports_free`. If someth
 
 `main.py` keeps the supplied approach (threads in its own process), its three `run_*_emulator` functions and the supplied client, and prints each reading, because SETUP-1 asks it to. It always runs the three supplied ammeters, Greenlee, ENTES and CIRCUTOR; any other ammeters in the configuration are for the framework and are ignored here. Its changes:
 
-- **Ports and commands come from `config.yaml`** (Q1), read with the supplied `load_config()`, from the `greenlee`, `entes` and `circutor` entries under `ammeters:`. The defaults are written in `main.py`: ports 5000, 5001 and 5002 and the three documented commands. A default is used for any value the configuration leaves out, so `main.py` still works with a partial configuration. If the configuration file is missing, all defaults are used and a message says so. If the file cannot be read or is not valid YAML, a port it gives is not a whole number from 1 to 65535, a command is not non-empty text, or two of the three ammeters share a port, `main.py` stops with a clear message. It does not apply the framework's full validation, so a sampling setting it does not use cannot stop it. It ignores `host`, because the emulators it starts always listen on `localhost`.
+- **Ports and commands come from `config.yaml`** (Q1), read with the supplied `load_config()`, from the `greenlee`, `entes` and `circutor` entries under `ammeters:`. The defaults are written in `main.py`: ports 5000, 5001 and 5002 and the three documented commands. A default is used for any value the configuration leaves out, so `main.py` still works with a partial configuration. If the configuration file is missing, all defaults are used and a message says so. If the file cannot be read or is not valid YAML, a port it gives is not a whole number from 1 to 65535, a command is empty, is not text or contains a character that UTF-8 cannot write, or two of the three ammeters share a port, `main.py` stops with a clear message. It does not apply the framework's full validation, so a sampling setting it does not use cannot stop it. It ignores `host`, because the emulators it starts always listen on `localhost`.
 - Each `run_*_emulator` function takes its port as an argument instead of a fixed number (the fixed numbers were the wrong ports, section 8 of the specification).
 - `--config PATH` chooses another configuration file. The default is `config/config.yaml`.
 - The three request lines are uncommented, and each returned value is printed (D11).
 - Before starting the emulators, `main.py` calls `check_ports_free`, as the framework does. If one is taken, it stops with a message naming the port and how to change it. On macOS, port 5000 is often taken by AirPlay Receiver; without this check, `SO_REUSEADDR` can let the emulator start beside it instead of failing clearly.
 - The fixed sleep becomes `wait_until_ready` (Q7), with a timeout of 10 seconds, the same as the framework's default. `main.py` does not read the `emulators:` section, so this value is fixed in `main.py`.
-- **Output is written as UTF-8.** The Greenlee emulator prints `Ω`. On Windows, when output goes to a pipe or a file, Python's default encoding is cp1252, which has no `Ω`, so the `print` raises an error and the emulator's server thread stops (specification, section 8). `main.py` therefore switches its standard output and standard error to UTF-8 when it starts (`sys.stdout.reconfigure(encoding="utf-8")`). The framework's emulator child process does the same. The emulators themselves are unchanged (Q10).
+- **Output is written as UTF-8.** The Greenlee emulator prints `Ω`. On Windows, when output goes to a pipe or a file, Python's default encoding is cp1252, which has no `Ω`, so the `print` raises an error and the emulator's server thread stops (specification, section 8). `main.py` therefore switches its standard output and standard error to UTF-8 when it starts (`sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")`). A character that UTF-8 cannot write, which Python puts in a path it could not decode, is shown as an escape code, so that an error message naming the path does not itself fail; the log files do the same. The framework's emulator child process does the same. The emulators themselves are unchanged (Q10).
 - **Exit code.** `main.py` exits with code 0 only if it received a reading from all three ammeters. It exits with code 1 if any request fails or the emulators are not ready in time, and with code 2 if the configuration cannot be used or a port is already in use, the same codes as the framework's command line (section 3.12, specification Q13). The CI step that runs `main.py` (D12) relies on this: without it, a run where every request failed would still pass.
 
 ### 3.4 Sampler (`src/testing/sampler.py`)
@@ -186,7 +188,7 @@ The clock and sleep functions are passed in, so tests can use a fake clock and c
 
 ### 3.5 Framework (`src/testing/test_framework.py`)
 
-`AmmeterTestFramework` keeps its supplied name and constructor. The supplied line `self.config = load_config(config_path)` stays, preceded by a new line that resolves a relative path from the repository root (section 3.1); the constructor also builds the validated `self.settings` from it.
+`AmmeterTestFramework` keeps its supplied name and constructor. The supplied line `self.config = load_config(config_path)` stays, preceded by a new line that resolves a relative path from the repository root (section 3.1); the constructor also builds the validated `self.settings` from it. An optional second argument, `sampling`, carries the command line's sampling values (section 3.12).
 
 ```python
 framework = AmmeterTestFramework("config/config.yaml")
@@ -195,6 +197,7 @@ runs = framework.run_all()                        # every configured ammeter -> 
 comparison = framework.compare(runs)              # BON-3 to BON-6
 old = framework.store.load("20261217T101500Z-greenlee-3fa9c1")
 again = framework.compare([old["run_id"], runs[0]])  # stored IDs and run results can be mixed
+framework.close()                                 # stops the emulators; a "with" block does this too
 ```
 
 `compare` works on runs, not on ammeter types. Comparing one run of each type gives the ranking of ammeters that BON-3 to BON-5 ask for. Comparing two runs of the same type, such as today's and last week's, is the historical comparison RES-3 asks for. If the runs used different sampling settings, the report says so, because the figures are then less comparable.
@@ -280,7 +283,9 @@ results/
 
 **D4. Run IDs** have the form `20261217T101500Z-greenlee-3fa9c1`: the UTC start time, the ammeter name and 6 random hexadecimal digits from `secrets.token_hex`. They sort by time, can be read at a glance, contain no characters that Windows forbids in file names (ammeter names are limited to letters, digits, `_` and `-`, section 5), and do not depend on a counter file that could be damaged. Random digits alone do not guarantee uniqueness, so the store also checks: if a directory with the ID already exists, a new random part is drawn (RES-1). Creating the temporary directory (D5) reserves the ID, so two programs saving at the same moment cannot take the same one. After 100 IDs in a row that are already taken, the save fails with an error instead of trying forever. Comparison IDs use the same form with `compare` in place of the ammeter name.
 
-**D5. Saving is all or nothing.** A run is written to a temporary directory `results/runs/.tmp-<run_id>/` and then renamed to its final name with `os.rename`, which refuses to replace an existing run. On Linux and macOS the rename is atomic; on Windows it is a single move within the same folder, which in practice either happens or not. If anything fails before the rename, the temporary directory is deleted and earlier runs are untouched. When listing runs, the store ignores directories that start with `.tmp-`; such a directory can only be left behind if the process is killed mid-save.
+**D5. Saving is all or nothing.** A run is written to a temporary directory `results/runs/.tmp-<run_id>/` and then renamed to its final name with `os.rename`, which refuses to replace an existing run. On Linux and macOS the rename is atomic; on Windows it is a single move within the same folder, which in practice either happens or not. If anything fails before the rename, the temporary directory is deleted and earlier runs are untouched. The report is the one exception: if it cannot be made, the run is saved without it, with a warning, because the readings cannot be taken again, while a report can be made from the saved run at any time (`python -m src show`). When listing runs, the store ignores directories that start with `.tmp-`; such a directory can only be left behind if the process is killed mid-save.
+
+Before measuring, the framework calls `check_usable()`, which creates and removes an empty directory in `results/runs/`. A directory that cannot be used is then reported at once, not after a long run whose readings would be lost.
 
 **D6. Files, not a database.** JSON and CSV can be opened by anyone, including the examiner, without tools, and Git shows changes to them line by line. SQLite (also in the standard library) would make queries faster, but the expected volume, tens to hundreds of runs, is small enough to scan.
 
@@ -292,7 +297,7 @@ Retrieval (RES-3): `store.load(run_id)` returns the run's dictionary, with its r
 
 ### 3.9 Reporting (`src/reporting/`)
 
-`text.py`: a console summary after each run, and the Markdown report saved with it. Every run report has the same sections in the same order (API-2): ammeter, sampling settings, statistics, consistency, timing, errors, and the accuracy limit from section 9.1. The mean is always shown with its standard uncertainty, for example `0.912 ± 0.230 A`, as section 9.1 requires. The comparison report has a side-by-side table of all ammeters (BON-3), which also shows each mean with its standard uncertainty, the ranking with intervals and the confidence level they use, the verdict (BON-5) or the statement that no ranking is possible, and the accuracy and emulator limits stated in plain words (BON-4).
+`text.py`: a console summary after each run, printed by the command line, and the Markdown report, saved together with the run (D5). Every run report gives the run's status directly under its title, so that an aborted run is noticed before its figures are read, and then has the same sections in the same order (API-2): ammeter, sampling settings, statistics, consistency, timing, errors, and the accuracy limit from section 9.1. The mean is always shown with its standard uncertainty, for example `0.912 ± 0.230 A`, as section 9.1 requires. The mean and the consistency figures appear in every report, whatever `statistical_metrics` chooses, because BON-2 asks for them. The comparison report has a side-by-side table of all ammeters (BON-3), which also shows each mean with its standard uncertainty, the ranking with intervals and the confidence level they use, the verdict (BON-5) or the statement that no ranking is possible, and the accuracy and emulator limits stated in plain words (BON-4).
 
 `plots.py` (BON-1):
 
@@ -325,7 +330,7 @@ The supplied emulator's `start_server()` is a single loop with no hooks, so `Fau
 
 ### 3.11 Logging (`src/utils/logger.py`)
 
-The supplied `TestLogger` builds the log file name but never attaches it, so nothing is written. The fix adds a few lines to `_setup_logger`: a file handler on the file name it already builds (`results/logs/<timestamp>_<name>.log`), opened with `encoding="utf-8"` so that the log is UTF-8 on every system (D13), a console handler that shows warnings and errors only, and a level, taken from a new optional `level` argument of `TestLogger` (default `INFO`, set from `logging.level` in the configuration). The handlers are added only once per logger name, so creating the logger twice does not duplicate every line. Everything else in the file stays as supplied, including the fixed `results/logs` folder.
+The supplied `TestLogger` builds the log file name but never attaches it, so nothing is written. The fix adds a few lines to `_setup_logger`: a file handler on the file name it already builds (`results/logs/<timestamp>_<name>.log`), opened with `encoding="utf-8"` so that the log is UTF-8 on every system (D13), a console handler that shows warnings and errors only (not those logged with a traceback, which are for the file), and a level, taken from a new optional `level` argument of `TestLogger` (default `INFO`, set from `logging.level` in the configuration). The handlers are added only once per logger name, so creating the logger twice does not duplicate every line. A new `close()` method closes the log file; the framework calls it after each test, so that each test has its own file, in the directory that is current when it starts. Everything else in the file stays as supplied, including the fixed `results/logs` folder.
 
 ### 3.12 Command line (`src/__main__.py`)
 
@@ -339,7 +344,9 @@ python -m src list [--ammeter NAME] [--type TYPE]
 python -m src show RUN_ID
 ```
 
-Values given on the command line replace those in the configuration for that run only and go through the same validation. If any of `--count`, `--duration` and `--frequency` is given, the command-line values replace the configuration's whole sampling block, so the rules of section 3.1 (any two) apply to them alone and they cannot conflict with values in the file. Exit codes: 0 every run completed with no failed readings; 1 any run was aborted or had failed readings (`completed_with_errors`), or another error stopped the command (for example the emulators did not start, or a run could not be saved), so that a script calling the framework notices; 2 invalid configuration or arguments, including a port already in use.
+Every command accepts `--config PATH`, because the configuration says where the results are.
+
+Values given on the command line replace those in the configuration for that run only and go through the same validation. If any of `--count`, `--duration` and `--frequency` is given, the command-line values replace the configuration's whole sampling block, so the rules of section 3.1 (any two) apply to them alone and they cannot conflict with values in the file. They also replace the sampling override of a single ammeter. Exit codes: 0 every run completed with no failed readings; 1 any run was aborted or had failed readings (`completed_with_errors`), or another error stopped the command (for example the emulators did not start, or a run could not be saved) or the user stopped it with Ctrl+C, so that a script calling the framework notices; 2 invalid configuration or arguments, including a port already in use. A run ID that `show` cannot find, or text that is not a run ID, gives 1: both mean that the run cannot be loaded.
 
 ## 4. Error handling (ERR-1)
 
@@ -349,7 +356,7 @@ All framework errors derive from one base class in `src/errors.py`, so a caller 
 AmmeterTestError
 ├── ConfigError
 ├── AmmeterError
-│   ├── AmmeterUnreachableError    connection refused, host unknown
+│   ├── AmmeterUnreachableError    connection refused, host unknown or malformed
 │   ├── AmmeterTimeoutError        no reply within request_timeout_s
 │   ├── EmptyReplyError            connection closed with no data
 │   └── InvalidReplyError          not a number, or nan or inf
@@ -360,14 +367,16 @@ AmmeterTestError
 |---|---|---|
 | Invalid or missing configuration | config loader, at start | `ConfigError` listing every problem; nothing runs; exit code 2 |
 | A port is already in use when the framework is to start the emulators | launcher | `ConfigError` naming the port and suggesting `emulators.start: false` to use the running ammeters |
-| Emulators do not start in time | launcher | `AmmeterUnreachableError` naming the ports that are not ready |
+| Emulators do not start in time, or their process ends early | launcher | `AmmeterUnreachableError` naming the ports that are not ready; if the process has ended, at once instead of after the timeout |
 | One reading fails | sampler | recorded in the sample; run continues |
 | Several readings in a row fail | sampler | run stops with status `aborted`; the readings so far are saved |
+| The results directory cannot be used | store, before measuring | `ResultStoreError`; nothing is measured |
 | Saving fails | store | `ResultStoreError`; the temporary directory is removed; earlier runs untouched |
 | A stored run is missing or damaged | store | loading it raises `ResultStoreError` naming the run; listing skips it with a warning |
+| The report cannot be made | store | warning naming the run and the cause; the run is still saved |
 | A plot cannot be drawn | reporting | warning naming the plot; the run and its other outputs are still saved |
 
-Each message says which ammeter, port or file was involved and what was expected, for example: `greenlee (localhost:5000): no reply within 1.0 s`. The client knows only the host and port, so its messages give those (`localhost:5000: no reply within 1.0 s`); `TcpAmmeter` adds the ammeter's name in front. The underlying exception is kept as the cause (`raise ... from err`) and written to the log.
+Each message says which ammeter, port or file was involved and what was expected, for example: `greenlee (localhost:5000): no reply within 1.0 s`. The client knows only the host and port, so its messages give those (`localhost:5000: no reply within 1.0 s`); `TcpAmmeter` adds the ammeter's name in front. The underlying exception is kept as the cause (`raise ... from err`). An error that stops a run, or Ctrl+C, is written to the log with its cause; for a failed reading, the log and `readings.csv` hold the message, which describes the cause, so that nothing is logged during the timed sampling.
 
 ## 5. Configuration file
 
@@ -425,11 +434,13 @@ Each key under `ammeters:` is the ammeter's name, used in run IDs and reports, a
 
 `logging.level` must be one of `DEBUG`, `INFO`, `WARNING`, `ERROR` and `CRITICAL`.
 
-`statistical_metrics` chooses which statistics the reports show. All of them, and the consistency figures, are always computed and saved, so that every `run.json` has the same structure (API-2) and any two runs can be compared.
+`statistical_metrics` chooses which statistics the reports show, except the mean, which they always show (section 3.9). All of them, and the consistency figures, are always computed and saved, so that every `run.json` has the same structure (API-2) and any two runs can be compared.
 
 `confidence_level` defaults to 0.95, the level section 9.1 of the specification sets as the default. Another value is accepted, and the comparison report then states the level it used.
 
 Logs always go to `results/logs/` under the current directory, where the supplied logger writes them, even if `results_dir` is changed. When the framework is started from the repository root, as the README instructs, this is the same `results/` folder as the runs.
+
+`command` is sent exactly as written, including any spaces or line break at its end, because some instruments need a line break to end a command (`"MEASURE?\n"`). The emulators compare the whole command, so a stray space gets no reply. Reports show a line break as `\n`. Text with a character that UTF-8 cannot write is a configuration error.
 
 `config.yaml` contains only ASCII characters. The supplied `load_config()` opens it in the system's default encoding, which on Windows is not UTF-8, and it stays unchanged (specification, Q12).
 
@@ -442,8 +453,8 @@ Following Q10, existing logic in the supplied code changes only to fix a bug; ne
 | `main.py` | Read ports and commands from `config.yaml`, with 5000 to 5002 and the documented commands as defaults; pass each port to its `run_*_emulator` function; add `--config`; check the ports are free; uncomment the requests; print the returned values; exit with code 1 if a request fails and 2 if the configuration cannot be used or a port is in use (Q13); replace `time.sleep(5)` with `wait_until_ready`; write output as UTF-8 | SETUP-1 fails without it; ports configurable (Q1, Q7, D11); the Greenlee emulator crashes on Windows when output is piped (CON-3) |
 | `Ammeters/Circutor_Ammeter.py` | Remove the extra `-current` from the command | the documented command gets no reply (Q2) |
 | `Ammeters/base_ammeter.py` | Set `SO_REUSEADDR` before `bind`, except on Windows, with a comment | emulators cannot restart (Q7) |
-| `src/testing/test_framework.py` | Import `Dict`; implement `run_test()`, keeping its signature | the module cannot be imported, and `run_test()` is empty (API-1) |
-| `src/utils/logger.py` | Add handlers and a level in `_setup_logger` | no log is ever written |
+| `src/testing/test_framework.py` | Import `Dict`; implement `run_test()`, keeping its signature; in the constructor, resolve a relative path from the repository root, build the validated settings, and accept optional sampling values from the command line | the module cannot be imported, and `run_test()` is empty (API-1); ERR-1 and BON-8 (sections 3.1 and 3.5) |
+| `src/utils/logger.py` | Add handlers and a level in `_setup_logger`; add `close()` | no log is ever written; without `close()`, a later test would write to the first one's file |
 | `Ammeters/client.py` | `request_current_from_ammeter` returns the value, reads until the connection closes, takes a timeout and raises typed errors; it no longer prints; connections try IPv4 addresses first | bug in section 8 of the specification; API-1, ERR-1 (D11); without IPv4 first, requests to `localhost` could time out on Windows (section 3.2, CON-3) |
 | `src/utils/config.py` | Add `load_settings()` and the settings classes; `load_config()` unchanged | ERR-1, SAMP-1 to SAMP-3, BON-8 |
 | `requirements.txt` | Add `pytest>=7.0`, in the same style as the supplied entries; supplied entries unchanged | D10, Q11 |
@@ -484,7 +495,7 @@ All libraries actually installed, with their versions, will be listed in the fin
 **D12. Continuous integration.** A GitHub Actions workflow, `.github/workflows/tests.yml`, runs the whole test suite on GitHub's Linux, macOS and Windows machines whenever a pull request to `main` is opened or updated, and on every push to `main`:
 
 - Operating systems: `ubuntu-latest`, `macos-latest` and `windows-latest`. Python: 3.11, the minimum supported version, and the newest stable version, so that both ends of the supported range are tested.
-- Steps: check out the code, set up Python, `pip install -r requirements.txt`, run `pytest`, then run `python main.py` as a user would (SETUP-1). On Linux and Windows that last step uses the default ports. On macOS it passes `--config` with a copy of `config.yaml` whose ports are 5100 to 5102, written by that step of the workflow, so that it does not depend on whether port 5000 is free there; no extra file is added to the repository. The pytest suite needs no such change, because its tests always use free ports. If the tests fail, the plots and logs they wrote are uploaded with the result, to help find the cause.
+- Steps: check out the code, set up Python, `pip install -r requirements.txt`, run `pytest`, then run `python main.py` as a user would (SETUP-1). On Linux and Windows that last step uses the default ports. On macOS it passes `--config` with a copy of `config.yaml` whose ports are 5100 to 5102, written by that step of the workflow, so that it does not depend on whether port 5000 is free there; no extra file is added to the repository. The pytest suite needs no such change, because its tests always use free ports. If the tests fail, the plots and logs they wrote are uploaded with the result, to help find the cause; `--basetemp` makes pytest keep its temporary folders in the workspace for this.
 - The workflow can only read the repository (`permissions: contents: read`) and uses no secrets.
 - Shared machines are slower and less steady than a desktop. The real-time timing test (T-SAMP-5) therefore uses looser limits when it detects it is running in CI, and the report of the run says so. On GitHub's macOS machines, which are virtual and whose sleeps wake tens of milliseconds late, it does not limit lateness at all; it still checks the run length, which shows that timing error does not build up.
 
@@ -497,8 +508,8 @@ New code follows CON-5 as well: a comment wherever the purpose or reason is not 
 | To add | Change |
 |---|---|
 | An ammeter with the same TCP protocol | a block under `ammeters:` in `config.yaml`. Only a new *kind* of emulator also needs one line in `EMULATOR_CLASSES` |
-| An ammeter with another protocol (serial, HTTP) | a class with a `read()` method |
-| A statistic | a field in `Statistics` and its calculation in `analyse()`, in `src/analysis/statistics.py`; and its name in `STATISTICAL_METRICS` in `src/utils/config.py`, so that `statistical_metrics` accepts it; and an entry in `RUN_FORMAT` in `src/results/models.py`, with a higher `SCHEMA_VERSION` |
+| An ammeter with another protocol (serial, HTTP) | a class with a `read()` method, and the line in `AmmeterTestFramework` that creates the ammeter; settings other than host, port and command also need reading in `src/utils/config.py` |
+| A statistic | a field in `Statistics` and its calculation in `analyse()`, in `src/analysis/statistics.py`; and its name in `STATISTICAL_METRICS` in `src/utils/config.py`, so that `statistical_metrics` accepts it; and its label in `src/reporting/text.py`, so that the reports show it; and an entry in `RUN_FORMAT` in `src/results/models.py`, with a higher `SCHEMA_VERSION` |
 | A plot | a function in `src/reporting/plots.py` and a name in `plot_types` |
 | A fault | a mode in `FaultyEmulator` |
 

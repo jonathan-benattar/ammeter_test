@@ -1,10 +1,9 @@
 """load_settings(): T-CFG-1 to T-CFG-4 (SAMP-1 to SAMP-3, the configuration part of ERR-1, BON-8).
 
-Not here yet: an unknown ammeter name passed to run_test or --ammeter, and
-command-line overrides; they arrive with run_test and the command line (M4).
+An unknown ammeter name and the command-line options themselves are checked in
+test_framework.py and test_cli.py.
 """
 import copy
-import logging
 import math
 import pickle
 
@@ -14,7 +13,7 @@ import yaml
 from Ammeters.launcher import EMULATOR_CLASSES
 from conftest import write_config
 from src.errors import ConfigError
-from src.utils.config import REPO_ROOT, SamplingSettings, load_settings
+from src.utils.config import REPO_ROOT, SamplingSettings, load_settings, sampling_override
 
 GREENLEE = {"port": 5000, "command": "MEASURE_GREENLEE -get_measurement"}
 
@@ -72,14 +71,12 @@ def test_three_agreeing_values_are_accepted(tmp_path, count, duration, frequency
 
 
 # Sets 2.5 s at 3 Hz; expects 7 samples over 2.333 s and a warning giving the actual duration (Q9).
-def test_count_from_duration_and_frequency_is_rounded_down_with_a_warning(tmp_path, caplog):
-    with caplog.at_level(logging.WARNING):
-        settings = load(tmp_path, sampling(total_duration_seconds=2.5, sampling_frequency_hz=3))
+def test_count_from_duration_and_frequency_is_rounded_down_with_a_warning(tmp_path):
+    settings = load(tmp_path, sampling(total_duration_seconds=2.5, sampling_frequency_hz=3))
     assert settings.sampling.count == 7
     assert math.isclose(settings.sampling.duration_s, 7 / 3)
     expected = "2.5 s at 3 Hz gives 7.5 samples; taking 7 samples, 2.333 s"
     assert any(expected in w for w in settings.warnings)
-    assert expected in caplog.text
 
 
 # Sets 0.3 s at 10 Hz, which is 2.9999999999999996 in floating point; expects 3 samples and no warning.
@@ -170,6 +167,8 @@ def test_product_within_tolerance_of_a_whole_number_is_not_rounded_down(tmp_path
     (config(ammeters={}), "ammeters: must define at least one ammeter"),
     (config(ammeters={"greenlee": {**GREENLEE, "command": " "}}),
      "ammeters.greenlee.command: must be non-empty text"),
+    (config(ammeters={"greenlee": {**GREENLEE, "command": "\udce9"}}),
+     "ammeters.greenlee.command: contains a character that UTF-8 cannot write"),
     (config(ammeters={"greenlee": dict(GREENLEE), "entes": {**GREENLEE, "type": "entes"}}),
      "ammeters.entes.port: 5000 on localhost is already used by ammeters.greenlee"),
     (config(emulators={"start": "yes"}), "emulators.start: must be true or false"),
@@ -320,6 +319,12 @@ def test_committed_configuration_loads():
     assert load_settings().ammeters
 
 
+# Ends a command with a line break, as some instruments need; expects it sent exactly as written.
+def test_command_is_kept_as_written(tmp_path):
+    settings = load(tmp_path, config(ammeters={"greenlee": {**GREENLEE, "command": "MEASURE?\r\n"}}))
+    assert settings.ammeters["greenlee"].command_bytes == b"MEASURE?\r\n"
+
+
 # Leaves out every optional setting; expects the defaults of design section 5.
 def test_defaults(tmp_path):
     settings = load(tmp_path, BASE)
@@ -361,3 +366,19 @@ def test_settings_can_be_pickled_and_copied():
     settings = load_settings()
     assert pickle.loads(pickle.dumps(settings)) == settings
     assert copy.deepcopy(settings) == settings
+
+
+# Passes command-line values with an invalid global block and an ammeter override in the file; expects the
+# values to replace both.
+def test_command_line_sampling_replaces_every_block_in_the_file(tmp_path):
+    data = sampling(measurements_count=-1)
+    data["ammeters"]["greenlee"]["sampling"] = {"measurements_count": 20}
+    path = write_config(tmp_path, text=yaml.safe_dump(data))
+    settings = load_settings(path, sampling_override(duration_s=2, frequency_hz=5))
+    assert settings.sampling == settings.ammeters["greenlee"].sampling == SamplingSettings(10, 2.0, 5.0)
+
+
+# Passes an empty override, as when no option is given; expects the file's values.
+def test_empty_override_keeps_the_file(tmp_path):
+    path = write_config(tmp_path, text=yaml.safe_dump(BASE))
+    assert load_settings(path, sampling_override()) == load_settings(path)

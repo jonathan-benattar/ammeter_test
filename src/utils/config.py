@@ -18,17 +18,14 @@ def load_config(config_path: str) -> Dict:
 # never the raw dictionary.
 # ---------------------------------------------------------------------------
 
-import logging
 import math
 import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterator, List, Mapping, Optional, Tuple
 
-from Ammeters.launcher import EMULATOR_CLASSES
+from Ammeters.launcher import EMULATOR_CLASSES, EMULATOR_HOST
 from src.errors import ConfigError
-
-_log = logging.getLogger(__name__)
 
 # The repository root. Relative paths (the configuration file and
 # results_dir) are resolved from here, so the framework works wherever it is
@@ -54,14 +51,16 @@ LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
 # cannot contain "/" or "..".
 _NAME_PATTERN = re.compile(r"[A-Za-z0-9_-]+")
 
-# The emulators the framework starts always listen here.
-_EMULATOR_HOST = "localhost"
-
 # The three sampling keys; any two of them are enough (Q3, Q6).
 _COUNT = "measurements_count"
 _DURATION = "total_duration_seconds"
 _FREQUENCY = "sampling_frequency_hz"
 _SAMPLING_KEYS = (_COUNT, _DURATION, _FREQUENCY)
+
+# Where a problem with a value from the command line is reported, and the
+# option that sets each key, so that the message names what the user typed.
+_COMMAND_LINE = "command line"
+_SAMPLING_OPTIONS = {_COUNT: "--count", _DURATION: "--duration", _FREQUENCY: "--frequency"}
 
 # Relative tolerance for floating-point comparisons of sampling values: whether
 # three values agree, and whether duration x frequency is a whole number.
@@ -174,7 +173,7 @@ class Settings:
     analysis: AnalysisSettings
     results_dir: Path                     # absolute
     log_level: str
-    warnings: Tuple[str, ...] = ()        # also logged, for example a rounded count
+    warnings: Tuple[str, ...] = ()        # for example a rounded count
 
 
 def resolve_from_repo_root(path) -> Path:
@@ -183,16 +182,32 @@ def resolve_from_repo_root(path) -> Path:
     return path if path.is_absolute() else REPO_ROOT / path
 
 
-def load_settings(config_path=DEFAULT_CONFIG_PATH) -> Settings:
+def sampling_override(count: Optional[int] = None, duration_s: Optional[float] = None,
+                      frequency_hz: Optional[float] = None) -> dict:
+    """The sampling values given on the command line, for ``load_settings()``.
+
+    Values left as None are left out; with none given, the result is empty.
+    """
+    values = {_COUNT: count, _DURATION: duration_s, _FREQUENCY: frequency_hz}
+    return {key: value for key, value in values.items() if value is not None}
+
+
+def load_settings(config_path=DEFAULT_CONFIG_PATH,
+                  override: Optional[Mapping] = None) -> Settings:
     """Read, validate and resolve the configuration file.
 
     A relative ``config_path`` is resolved from the repository root. Every
     problem is collected before raising, so the user sees all of them at
-    once; each one names the YAML path of the setting.
+    once; each one names the YAML path of the setting, or its command-line option.
+
+    ``override``, if not empty, holds sampling values from the command line
+    (see ``sampling_override()``). They replace every sampling block in the
+    file, including those of single ammeters, and are checked in the same way.
 
     Raises ``ConfigError`` if the file is missing, cannot be read, is not
     valid YAML, or holds any invalid value. Warnings, such as a sample count
-    rounded down (Q9), are logged and kept in ``Settings.warnings``.
+    rounded down (Q9), are kept in ``Settings.warnings``. The framework shows
+    them; commands that take no samples have no use for them.
     """
     path = resolve_from_repo_root(config_path)
     try:
@@ -208,10 +223,7 @@ def load_settings(config_path=DEFAULT_CONFIG_PATH) -> Settings:
     except OSError as err:
         raise ConfigError(f"cannot read configuration file {path}: {err}") from err
 
-    settings = _Validator(path).build(raw)
-    for warning in settings.warnings:
-        _log.warning(warning)
-    return settings
+    return _Validator(path, override).build(raw)
 
 
 def _fmt(value: float) -> str:
@@ -239,8 +251,9 @@ def _finite_float(value: Any) -> Optional[float]:
 class _Validator:
     """Checks the raw dictionary and builds ``Settings``, collecting every problem."""
 
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, override: Optional[Mapping] = None):
         self.path = path
+        self.override = override or {}   # sampling values from the command line
         self.problems: List[str] = []
         self.warnings: List[str] = []
 
@@ -294,13 +307,19 @@ class _Validator:
             return None
         return value
 
-    def text(self, value: Any, where: str) -> Optional[str]:
+    def text(self, value: Any, where: str, strip: bool = True) -> Optional[str]:
+        """Non-empty text; ``strip`` removes spaces and line breaks around it."""
         if value is None:
             return None
         if not isinstance(value, str) or not value.strip():
             self.problem(f"{where}: must be non-empty text, got {value!r}")
             return None
-        return value.strip()
+        try:
+            value.encode("utf-8")
+        except UnicodeEncodeError:   # half of a surrogate pair, such as "\udce9"
+            self.problem(f"{where}: contains a character that UTF-8 cannot write, got {value!r}")
+            return None
+        return value.strip() if strip else value
 
     def names(self, value: Any, where: str, allowed: Tuple[str, ...]) -> Tuple[str, ...]:
         """A list of names, each one of ``allowed``."""
@@ -316,6 +335,11 @@ class _Validator:
 
     # --- sampling (SAMP-1 to SAMP-3) ----------------------------------------
 
+    @staticmethod
+    def _sampling_name(key: str, where: str) -> str:
+        """What the user calls a sampling key: its option on the command line, or the key."""
+        return _SAMPLING_OPTIONS[key] if where == _COMMAND_LINE else key
+
     def sampling_values(self, raw: Mapping, where: str) -> Optional[dict]:
         """Check each sampling value that is set; return them, or None if any is invalid."""
         values = {}
@@ -324,12 +348,14 @@ class _Validator:
             value = raw.get(key)
             if value is None:
                 continue
+            setting = (_SAMPLING_OPTIONS[key] if where == _COMMAND_LINE
+                       else f"{where}.{key}")
             if key == _COUNT:
                 checked = self.whole_number(
-                    value, f"{where}.{key}", _MIN_COUNT,
+                    value, setting, _MIN_COUNT,
                     " (a standard deviation needs two samples)")
             else:
-                checked = self.positive_number(value, f"{where}.{key}")
+                checked = self.positive_number(value, setting)
             if checked is None:
                 ok = False
             else:
@@ -338,9 +364,10 @@ class _Validator:
 
     def resolve_sampling(self, values: dict, where: str) -> Optional[SamplingSettings]:
         """Work out the missing sampling value from the two given (design, section 3.1)."""
-        given = [key for key in _SAMPLING_KEYS if key in values]
+        given = [self._sampling_name(key, where) for key in _SAMPLING_KEYS if key in values]
         if len(given) < 2:
-            self.problem(f"{where}: set at least two of {', '.join(_SAMPLING_KEYS)}; "
+            names = [self._sampling_name(key, where) for key in _SAMPLING_KEYS]
+            self.problem(f"{where}: set at least two of {', '.join(names)}; "
                          f"got {', '.join(given) or 'none'}")
             return None
         resolved = self._resolve_given(values, where)
@@ -360,12 +387,14 @@ class _Validator:
         count = values.get(_COUNT)
         duration = values.get(_DURATION)
         frequency = values.get(_FREQUENCY)
+        count_name, duration_name, frequency_name = (
+            self._sampling_name(key, where) for key in _SAMPLING_KEYS)
 
         if len(given) == 3:
             if not math.isclose(count, duration * frequency, rel_tol=_REL_TOL):
                 self.problem(
-                    f"{where}: {_COUNT} ({count}), {_DURATION} ({_fmt(duration)}) and "
-                    f"{_FREQUENCY} ({_fmt(frequency)}) disagree: {_fmt(duration)} s at "
+                    f"{where}: {count_name} ({count}), {duration_name} ({_fmt(duration)}) and "
+                    f"{frequency_name} ({_fmt(frequency)}) disagree: {_fmt(duration)} s at "
                     f"{_fmt(frequency)} Hz gives {_fmt(duration * frequency)} samples; "
                     f"set only two of them")
                 return None
@@ -380,7 +409,7 @@ class _Validator:
         # number, so 0.3 s x 10 Hz (2.9999999999999996) gives 3, not 2.
         product = duration * frequency
         if not math.isfinite(product):
-            self.problem(f"{where}: {_DURATION} x {_FREQUENCY} is too large")
+            self.problem(f"{where}: {duration_name} x {frequency_name} is too large")
             return None
         nearest = round(product)
         exact = math.isclose(product, nearest, rel_tol=_REL_TOL)
@@ -407,10 +436,14 @@ class _Validator:
 
         testing = self.section(raw, "testing", "testing")
         before = len(self.problems)
-        raw_sampling = self.section(testing, "sampling", "testing.sampling")
+        if self.override:
+            sampling_where, raw_sampling = _COMMAND_LINE, self.override
+        else:
+            sampling_where = "testing.sampling"
+            raw_sampling = self.section(testing, "sampling", sampling_where)
         sampling_ok = len(self.problems) == before
-        global_values = self.sampling_values(raw_sampling, "testing.sampling")
-        sampling = (self.resolve_sampling(global_values, "testing.sampling")
+        global_values = self.sampling_values(raw_sampling, sampling_where)
+        sampling = (self.resolve_sampling(global_values, sampling_where)
                     if global_values is not None and sampling_ok else None)
         request_timeout = self.positive_number(
             self.value(testing, "request_timeout_seconds", "", 1.0),
@@ -481,10 +514,11 @@ class _Validator:
                 if port is not None and port > 65535:
                     self.problem(f"{where}.port: must be at most 65535, got {port}")
                     port = None
+            # Not stripped: some instruments need a line break to end a command.
             command = self.text(self.value(entry, "command", f"{where}.command", _REQUIRED),
-                                f"{where}.command")
+                                f"{where}.command", strip=False)
             kind = self.text(self.value(entry, "type", "", str(name)), f"{where}.type")
-            host = self.text(self.value(entry, "host", "", _EMULATOR_HOST), f"{where}.host")
+            host = self.text(self.value(entry, "host", "", EMULATOR_HOST), f"{where}.host")
 
             # An emulator is needed only when the framework starts them; with
             # real ammeters, the type is free text (design, section 5).
@@ -494,8 +528,8 @@ class _Validator:
                     f"the ammeter's name); set type to one of "
                     f"{', '.join(EMULATOR_CLASSES)}, or set emulators.start: false to use "
                     f"an ammeter that is already running")
-            if start and host is not None and host != _EMULATOR_HOST:
-                self.problem(f"{where}.host: must be {_EMULATOR_HOST} when the framework "
+            if start and host is not None and host != EMULATOR_HOST:
+                self.problem(f"{where}.host: must be {EMULATOR_HOST} when the framework "
                              f"starts the emulators (emulators.start: true), got {host!r}")
 
             method = self.value(entry, "method", "", DEFAULT_METHODS.get(kind))
@@ -525,8 +559,9 @@ class _Validator:
         Keys in the override replace the same keys of the global block, and
         the others are kept; a key set to null in the override is removed.
         The result is resolved with the same rules as the global block.
+        Values from the command line replace this override too.
         """
-        if "sampling" not in entry:
+        if self.override or "sampling" not in entry:
             return global_sampling
         override = self.section(entry, "sampling", f"{where}.sampling")
         override_values = self.sampling_values(override, f"{where}.sampling")

@@ -1,12 +1,13 @@
 """TestRun and ResultStore: T-RES-1 to T-RES-5 (RES-1 to RES-3, ERR-1, D4, D5).
 
 The runs are built here from made-up samples. The part of T-RES-4 that uses
-run_test() comes with M4, and comparison with M5.
+run_test() is in test_framework.py; comparison comes with M5.
 """
 import dataclasses
 import json
 import platform
 from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
 
 import pandas as pd
 import pytest
@@ -273,6 +274,25 @@ def test_list_types_do_not_depend_on_the_runs(store):
     for column, dtype in (("samples", "int64"), ("mean", "float64"), ("robust_cv", "float64")):
         assert table[column].dtype == empty[column].dtype == dtype
     assert len(store.list(since="2026-12-18")) == 0
+
+
+# Checks a store that can be used; expects no error and nothing left in the folder.
+def test_check_usable_leaves_nothing_behind(store):
+    store.check_usable()
+    assert list(store.runs_dir.iterdir()) == []
+
+
+# Fills the disk half-way through writing the report (simulated); expects the run saved without the partial file.
+def test_partial_report_is_removed(store, monkeypatch, caplog):
+    def write_part(path, data):
+        with open(path, "wb") as f:
+            f.write(data[:3])
+        raise OSError("disk full")
+
+    monkeypatch.setattr(Path, "write_bytes", write_part)
+    run = store.save(make_run(), report=lambda saved: "the report")
+    assert sorted(p.name for p in (store.runs_dir / run.run_id).iterdir()) == ["readings.csv", "run.json"]
+    assert "disk full" in caplog.text
 
 
 # ----------------------------------------------------------------- T-RES-5 ---

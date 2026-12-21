@@ -38,7 +38,9 @@ jobs:
           pip install -r requirements.txt
 
       - name: Run the tests
-        run: pytest
+        # The tests write their results and logs in temporary folders. Keep
+        # those in the workspace, so that the last step can upload them.
+        run: pytest --basetemp=test-output
 
       # SETUP-1: run main.py as a user would. On macOS, port 5000 is often
       # taken by AirPlay Receiver, so use a copy of the configuration on
@@ -58,5 +60,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: results-${{ matrix.os }}-python-${{ matrix.python-version }}
-          path: results/
+          path: |
+            results/
+            test-output/
           if-no-files-found: ignore
