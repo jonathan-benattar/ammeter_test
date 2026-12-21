@@ -1,11 +1,14 @@
-"""Saving, loading and listing runs (RES-1 to RES-3; design, section 3.8).
+"""Saving, loading and listing runs, and saving comparisons (RES-1 to RES-3).
+
+See section 3.8 of the design.
 
 Each run is a directory, ``<results_dir>/runs/<run_id>/``, holding
 ``run.json`` (metadata and figures), ``readings.csv`` (one row per sample) and,
-when the framework saves it, ``report.md`` (the report).
+when the framework saves it, ``report.md`` (the report). A comparison is saved
+in the same way, as ``<results_dir>/comparisons/<comparison_id>/``.
 
-Saving is all or nothing (D5): a run is written to a temporary directory,
-which is then renamed. A save that fails leaves nothing behind and never
+Saving is all or nothing (D5): a run or comparison is written to a temporary
+directory, which is then renamed. A save that fails leaves nothing behind and never
 touches earlier runs.
 """
 import dataclasses
@@ -18,20 +21,22 @@ import re
 import secrets
 import shutil
 import tempfile
+from contextlib import contextmanager
 from datetime import date, datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, Optional, Tuple, Union
+from typing import Any, Callable, Dict, Generator, Optional, Tuple, Union
 
 import pandas as pd
 
 from src.errors import ResultStoreError
 from src.results.models import (
     COUNT, FIGURE, MAPPING, NUMBER, READINGS_DTYPES, RUN_FORMAT, SAMPLES_FILE, SCHEMA_VERSION,
-    TEXT, TIME, TestRun, readings_frame)
+    TABLE_FILE, TEXT, TIME, Comparison, TestRun, readings_frame)
 
 _log = logging.getLogger(__name__)
 
 RUN_FILE = "run.json"
+COMPARISON_FILE = "comparison.json"
 REPORT_FILE = "report.md"
 _TMP_PREFIX = ".tmp-"
 
@@ -40,6 +45,9 @@ _TMP_PREFIX = ".tmp-"
 # outside the runs directory.
 _RUN_ID_PATTERN = re.compile(r"\d{8}T\d{6}Z-[A-Za-z0-9_-]+-[0-9a-f]{6}")
 _RANDOM_BYTES = 3   # 6 hexadecimal digits
+
+# Takes the place of the ammeter name in a comparison's ID (D4).
+_COMPARISON_NAME = "compare"
 
 # With 16.7 million random parts for each second and ammeter, repeated
 # collisions mean that something is wrong. Stop instead of looping forever.
@@ -52,10 +60,11 @@ _DAMAGED = (ValueError, OverflowError, RecursionError)
 
 
 class ResultStore:
-    """The runs saved under one results directory."""
+    """The runs and comparisons saved under one results directory."""
 
     def __init__(self, results_dir: Union[str, Path]):
         self.runs_dir = Path(results_dir) / "runs"
+        self.comparisons_dir = Path(results_dir) / "comparisons"
 
     # --- saving (RES-1, RES-2) ----------------------------------------------
 
@@ -84,51 +93,58 @@ class ResultStore:
         Raises ``ResultStoreError`` if it cannot be saved; nothing is left
         behind, and earlier runs are unchanged.
         """
-        tmp_dir: Optional[Path] = None
-        try:
-            self.runs_dir.mkdir(parents=True, exist_ok=True)
-            run_id, tmp_dir = self._reserve_id(run)
+        started = datetime.fromisoformat(run.started_at)
+        with self._new_directory(self.runs_dir, started, run.ammeter.name,
+                                 f"run of {run.ammeter.name}") as (run_id, tmp_dir):
             run = dataclasses.replace(run, run_id=run_id)
             _write_json(tmp_dir / RUN_FILE, run.metadata())
-            _write_readings(tmp_dir / SAMPLES_FILE, readings_frame(run.samples))
+            _write_csv(tmp_dir / SAMPLES_FILE, readings_frame(run.samples))
             if report is not None:
-                _write_report(tmp_dir / REPORT_FILE, run, report)
+                _write_report(tmp_dir / REPORT_FILE, f"run {run_id}",
+                              lambda: report(run.to_dict()))
+        return run
+
+    def save_comparison(self, comparison: Comparison,
+                        report: Optional[Callable[[Dict[str, Any]], str]] = None) -> Comparison:
+        """Save ``comparison`` under a new unique ID, and return it with that ID set.
+
+        Works like ``save()``, including what happens if the report cannot be made.
+        """
+        created = datetime.fromisoformat(comparison.created_at)
+        with self._new_directory(self.comparisons_dir, created, _COMPARISON_NAME,
+                                 "comparison") as (comparison_id, tmp_dir):
+            comparison = dataclasses.replace(comparison, comparison_id=comparison_id)
+            _write_json(tmp_dir / COMPARISON_FILE, comparison.metadata())
+            _write_csv(tmp_dir / TABLE_FILE, comparison.table)
+            if report is not None:
+                _write_report(tmp_dir / REPORT_FILE, f"comparison {comparison_id}",
+                              lambda: report(comparison.to_dict()))
+        return comparison
+
+    @contextmanager
+    def _new_directory(self, parent: Path, time: datetime, name: str,
+                       what: str) -> Generator[Tuple[str, Path], None, None]:
+        """Give the ``with`` block a new ID and a temporary directory to fill.
+
+        When the block ends, the directory is renamed to the ID. If anything
+        fails, it is deleted, and ``ResultStoreError`` names ``what`` was being
+        saved.
+        """
+        tmp_dir: Optional[Path] = None
+        try:
+            parent.mkdir(parents=True, exist_ok=True)
+            new_id, tmp_dir = _reserve_id(parent, time, name)
+            yield new_id, tmp_dir
             # os.rename, unlike shutil.move or os.replace, refuses to replace
             # an existing run.
-            os.rename(tmp_dir, self.runs_dir / run_id)
+            os.rename(tmp_dir, parent / new_id)
         except BaseException as err:
-            # BaseException, so that Ctrl+C also leaves no partial run behind.
+            # BaseException, so that Ctrl+C also leaves nothing partial behind.
             if tmp_dir is not None:
                 shutil.rmtree(tmp_dir, ignore_errors=True)
             if isinstance(err, ResultStoreError) or not isinstance(err, Exception):
                 raise
-            raise ResultStoreError(
-                f"cannot save the run of {run.ammeter.name} in {self.runs_dir}: {err}") from err
-        return run
-
-    def _reserve_id(self, run: TestRun) -> Tuple[str, Path]:
-        """Choose an unused ID; return it with its new, empty temporary directory.
-
-        Creating the temporary directory reserves the ID: ``mkdir`` fails if
-        it exists, so two processes cannot both hold the same ID. The check for
-        a finished run comes after it, because only the holder of the
-        temporary directory can create that run.
-        """
-        started = datetime.fromisoformat(run.started_at).astimezone(timezone.utc)
-        prefix = f"{started:%Y%m%dT%H%M%SZ}-{run.ammeter.name}"
-        for _ in range(_MAX_ID_ATTEMPTS):
-            run_id = f"{prefix}-{secrets.token_hex(_RANDOM_BYTES)}"
-            tmp_dir = self.runs_dir / f"{_TMP_PREFIX}{run_id}"
-            try:
-                tmp_dir.mkdir()
-            except FileExistsError:
-                continue
-            if not (self.runs_dir / run_id).exists():
-                return run_id, tmp_dir
-            tmp_dir.rmdir()
-        raise ResultStoreError(
-            f"cannot find an unused run ID for {prefix} in {self.runs_dir} "
-            f"after {_MAX_ID_ATTEMPTS} attempts")
+            raise ResultStoreError(f"cannot save the {what} in {parent}: {err}") from err
 
     # --- retrieval (RES-3) --------------------------------------------------
 
@@ -233,6 +249,30 @@ class ResultStore:
         return run
 
 
+def _reserve_id(parent: Path, time: datetime, name: str) -> Tuple[str, Path]:
+    """Choose an unused ID; return it with its new, empty temporary directory in ``parent``.
+
+    Creating the temporary directory reserves the ID: ``mkdir`` fails if
+    it exists, so two processes cannot both hold the same ID. The check for
+    a finished run comes after it, because only the holder of the
+    temporary directory can create that run.
+    """
+    prefix = f"{time.astimezone(timezone.utc):%Y%m%dT%H%M%SZ}-{name}"
+    for _ in range(_MAX_ID_ATTEMPTS):
+        new_id = f"{prefix}-{secrets.token_hex(_RANDOM_BYTES)}"
+        tmp_dir = parent / f"{_TMP_PREFIX}{new_id}"
+        try:
+            tmp_dir.mkdir()
+        except FileExistsError:
+            continue
+        if not (parent / new_id).exists():
+            return new_id, tmp_dir
+        tmp_dir.rmdir()
+    raise ResultStoreError(
+        f"cannot find an unused ID for {prefix} in {parent} "
+        f"after {_MAX_ID_ATTEMPTS} attempts")
+
+
 def _check_format(value: Any, expected: Union[str, Dict[str, Any]], where: str = "") -> None:
     """Raise ``ValueError``, naming the entry, if ``value`` does not fit ``expected``.
 
@@ -295,18 +335,18 @@ def _write_json(path: Path, data: Dict[str, Any]) -> None:
         f.write("\n")
 
 
-def _write_report(path: Path, run: TestRun, report: Callable[[Dict[str, Any]], str]) -> None:
-    """Write the report, or warn that the run has none."""
+def _write_report(path: Path, what: str, make_report: Callable[[], str]) -> None:
+    """Write the report, or warn that ``what`` is saved without one."""
     try:
-        path.write_bytes(report(run.to_dict()).encode("utf-8"))
-    except Exception as err:   # whatever it is, it must not cost the readings
+        path.write_bytes(make_report().encode("utf-8"))
+    except Exception as err:   # whatever it is, it must not cost the results
         path.unlink(missing_ok=True)   # it may be incomplete
-        _log.warning("the report of run %s could not be made, so the run is saved without it: "
-                     "%s: %s", run.run_id, type(err).__name__, err)
+        _log.warning("the report of %s could not be made, so it is saved without one: %s: %s",
+                     what, type(err).__name__, err)
 
 
-def _write_readings(path: Path, readings: pd.DataFrame) -> None:
-    readings.to_csv(path, index=False, encoding="utf-8", lineterminator="\n")
+def _write_csv(path: Path, table: pd.DataFrame) -> None:
+    table.to_csv(path, index=False, encoding="utf-8", lineterminator="\n")
 
 
 def _read_readings(path: Path) -> pd.DataFrame:

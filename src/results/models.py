@@ -1,19 +1,23 @@
 """Data classes for test results (design, section 3.6).
 
 ``Sample`` is one reading, as the sampler records it. ``TestRun`` is a whole
-run: the same structure for every ammeter type (API-2). The comparison of runs
-is added in a later milestone.
+run: the same structure for every ammeter type (API-2). ``Comparison`` is a
+comparison of several runs (BON-3).
 """
+import dataclasses
 import math
 import platform
+import secrets
 from collections import Counter
 from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Dict, Optional, Sequence, Tuple
 
 import pandas as pd
 
+from src.analysis.reliability import INTERVAL_METHOD, Reliability, assess
 from src.analysis.statistics import Analysis, analyse
-from src.utils.config import AmmeterSpec, SamplingSettings
+from src.utils.config import AmmeterSpec, ReliabilitySettings, SamplingSettings
 
 if TYPE_CHECKING:
     # Only for the type hint: the sampler imports this module, so importing it
@@ -26,6 +30,11 @@ SCHEMA_VERSION = 1
 
 # The file, next to run.json, that holds the run's readings.
 SAMPLES_FILE = "readings.csv"
+
+# Version of the comparison.json format, and the file next to it that holds
+# the side-by-side table.
+COMPARISON_SCHEMA_VERSION = 1
+TABLE_FILE = "comparison.csv"
 
 # What each entry of run.json holds, as written by TestRun.metadata(). The
 # result store checks every file it reads against this, so a damaged one is
@@ -197,6 +206,85 @@ class TestRun:
         fresh and stored runs can be used in the same way.
         """
         return {**self.metadata(), "readings": readings_frame(self.samples)}
+
+
+@dataclass(frozen=True, eq=False)   # eq=False: a DataFrame cannot be compared with ==
+class Comparison:
+    """Several runs side by side, ranked by precision (BON-3 to BON-5, RES-3)."""
+    comparison_id: Optional[str]     # None until the result store has saved it
+    created_at: str                  # UTC, ISO 8601
+    settings: ReliabilitySettings    # with the seed that was really used
+    reliability: Reliability
+    table: pd.DataFrame              # one row per run, in the order given
+
+    @classmethod
+    def from_runs(cls, runs: Sequence[Dict[str, Any]],
+                  settings: ReliabilitySettings) -> "Comparison":
+        """Compare ``runs``, given as the dictionaries that ``run_test()`` returns."""
+        if settings.seed is None:
+            # Choose the seed here, not in numpy, so that it can be stored and
+            # the comparison reproduced.
+            settings = dataclasses.replace(settings, seed=secrets.randbits(32))
+        reliability = assess(runs, settings.bootstrap_resamples, settings.confidence_level,
+                             settings.seed)
+        return cls(None, datetime.now(timezone.utc).isoformat(), settings, reliability,
+                   _comparison_table(runs, reliability))
+
+    def metadata(self) -> Dict[str, Any]:
+        """The content of ``comparison.json``: everything except the table."""
+        winner = self.reliability.winner
+        return {
+            "schema_version": COMPARISON_SCHEMA_VERSION,
+            "comparison_id": self.comparison_id,
+            "created_at": self.created_at,
+            "run_ids": list(self.table["run_id"]),
+            "bootstrap": {
+                "method": INTERVAL_METHOD,
+                "resamples": self.settings.bootstrap_resamples,
+                "confidence_level": self.settings.confidence_level,
+                "seed": self.settings.seed,
+            },
+            "outcome": self.reliability.outcome,
+            "winner": None if winner is None else {
+                "run_id": winner.run_id, "name": winner.name, "method": winner.method},
+            "ranking": [
+                {**asdict(run), "interval": None if run.interval is None else list(run.interval)}
+                for run in self.reliability.ranking],
+            "not_ranked": [asdict(run) for run in self.reliability.not_ranked],
+            "table_file": TABLE_FILE,
+        }
+
+    def to_dict(self) -> Dict[str, Any]:
+        """``metadata()`` plus the side-by-side table, as a ``DataFrame`` under ``table``."""
+        return {**self.metadata(), "table": self.table}
+
+
+def _comparison_table(runs: Sequence[Dict[str, Any]], reliability: Reliability) -> pd.DataFrame:
+    """The side-by-side table (BON-3). An undefined figure is nan, and an empty cell in the CSV."""
+    ranking = {run.run_id: run for run in reliability.ranking}
+    statistics, consistency = RUN_FORMAT["statistics"], RUN_FORMAT["consistency"]
+    rows = []
+    for run in runs:
+        ranked = ranking.get(run["run_id"])
+        low, high = (ranked and ranked.interval) or (None, None)
+        rows.append({
+            "run_id": run["run_id"],
+            **{key: run["ammeter"][key] for key in ("name", "type", "method")},
+            "status": run["status"],
+            "started_at": run["started_at"],
+            **{key: run["sampling"][key] for key in ("count", "duration_s", "frequency_hz")},
+            **{key: run["statistics"][key] for key in statistics},
+            **{key: run["consistency"][key] for key in consistency},
+            "robust_cv_low": low,
+            "robust_cv_high": high,
+            "rank": ranked and ranked.rank,
+        })
+    table = pd.DataFrame(rows)
+    # Set the types explicitly: a column whose figures are all undefined would
+    # otherwise hold None. "Int64", unlike "int64", allows a missing rank.
+    figures = [*statistics, *consistency, "robust_cv_low", "robust_cv_high"]
+    figures.remove("n")
+    return table.astype({**dict.fromkeys(figures, "float64"), "rank": "Int64"})
 
 
 def _finite_or_none(value: float) -> Optional[float]:

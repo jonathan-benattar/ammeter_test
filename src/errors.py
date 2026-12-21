@@ -10,7 +10,7 @@ them in one place, or catch each kind separately:
     |   +-- AmmeterTimeoutError        no reply within the request timeout
     |   +-- EmptyReplyError            connection closed with no data
     |   +-- InvalidReplyError          not a number, or nan or inf
-    +-- ResultStoreError               cannot save or load a run
+    +-- ResultStoreError               cannot save or load a run, or save a comparison
 
 Each message names the ammeter, port, setting or file involved, and says what
 was expected.
@@ -24,7 +24,8 @@ class AmmeterTestError(Exception):
 class ConfigError(AmmeterTestError):
     """The configuration is missing, invalid, or cannot be used.
 
-    Also raised when a port the emulators need is already in use.
+    Also raised when a port the emulators need is already in use, and when the
+    runs given cannot be compared: fewer than two, or the same run twice.
     """
 
 
@@ -49,4 +50,4 @@ class InvalidReplyError(AmmeterError):
 
 
 class ResultStoreError(AmmeterTestError):
-    """A run could not be saved or loaded."""
+    """A run could not be saved or loaded, or a comparison could not be saved."""

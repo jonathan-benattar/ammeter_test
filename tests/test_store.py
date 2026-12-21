@@ -1,7 +1,7 @@
 """TestRun and ResultStore: T-RES-1 to T-RES-5 (RES-1 to RES-3, ERR-1, D4, D5).
 
 The runs are built here from made-up samples. The part of T-RES-4 that uses
-run_test() is in test_framework.py; comparison comes with M5.
+run_test() is in test_framework.py, and the comparison part in test_comparison.py.
 """
 import dataclasses
 import json
@@ -85,7 +85,7 @@ def test_repeated_random_part_draws_a_new_id(store, monkeypatch):
 def test_no_unused_id_is_an_error(store, monkeypatch):
     monkeypatch.setattr(store_module.secrets, "token_hex", lambda nbytes: "aaaaaa")
     first = store.save(make_run())
-    with pytest.raises(ResultStoreError, match="unused run ID"):
+    with pytest.raises(ResultStoreError, match="unused ID"):
         store.save(make_run(values=(5.0, 6.0)))
     assert_runs_equal(store.load(first.run_id), first.to_dict())
 
@@ -121,7 +121,7 @@ def test_failed_save_leaves_nothing_behind(store, monkeypatch, failure, raised):
         path.write_text("index,sched", encoding="utf-8")
         raise failure
 
-    monkeypatch.setattr(store_module, "_write_readings", write_half_then_fail)
+    monkeypatch.setattr(store_module, "_write_csv", write_half_then_fail)
     with pytest.raises(raised) as caught:
         store.save(make_run(name="entes"))
     if raised is ResultStoreError:
