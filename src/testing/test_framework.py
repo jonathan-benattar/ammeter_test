@@ -1,13 +1,14 @@
-"""The testing framework: one call tests any configured ammeter (API-1; design, section 3.5)."""
+"""The testing framework: one call tests any configured ammeter (API-1), and another compares
+runs (BON-3; design, section 3.5)."""
 import logging
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Sequence, Union
 
 from Ammeters.launcher import EmulatorProcess
 from src.errors import AmmeterTestError, ConfigError
-from src.reporting.text import run_markdown
-from src.results.models import TestRun
+from src.reporting.text import comparison_markdown, run_markdown
+from src.results.models import Comparison, TestRun
 from src.results.store import ResultStore
 from src.testing.ammeter import TcpAmmeter
 from src.testing.sampler import COMPLETED, take_samples
@@ -47,8 +48,7 @@ class AmmeterTestFramework:
         # First, because it reports a missing or invalid file as a ConfigError.
         self.settings = load_settings(config_path, sampling)
         self.config = load_config(config_path)
-        for warning in self.settings.warnings:
-            _log.warning("Configuration warning: %s", warning)
+        self._warnings_shown = False
         self.store = ResultStore(self.settings.results_dir)
         self._emulators: Optional[EmulatorProcess] = None
 
@@ -80,6 +80,33 @@ class AmmeterTestFramework:
         """Test every configured ammeter, one after another (D3), and return the runs."""
         return [self.run_test(name) for name in self.settings.ammeters]
 
+    def compare(self, runs: Sequence[Union[str, Dict]]) -> Dict:
+        """Rank runs by precision, save the comparison with its report, and return it.
+
+        ``runs`` holds run IDs, dictionaries returned by ``run_test()`` or
+        ``store.load()``, or both. Runs of different ammeters give the ranking
+        of the ammeters (BON-3 to BON-5); runs of one ammeter show how it has
+        changed (RES-3). The dictionary is the content of ``comparison.json``,
+        plus the side-by-side table as a ``DataFrame`` under ``table``.
+
+        Raises ``ConfigError`` for fewer than two runs or a run given twice,
+        and ``ResultStoreError`` if a run cannot be loaded or the comparison
+        cannot be saved.
+        """
+        ids = [run if isinstance(run, str) else run["run_id"] for run in runs]
+        if len(ids) < 2:
+            raise ConfigError(f"a comparison needs at least two runs, got {len(ids)}")
+        repeated = sorted({run_id for run_id in ids if ids.count(run_id) > 1})
+        if repeated:
+            raise ConfigError(f"cannot compare a run with itself: {', '.join(repeated)}")
+        loaded = [self.store.load(run) if isinstance(run, str) else run for run in runs]
+
+        analysis = self.settings.analysis
+        comparison = self.store.save_comparison(
+            Comparison.from_runs(loaded, analysis.reliability),
+            report=lambda saved: comparison_markdown(saved, analysis.statistical_metrics))
+        return comparison.to_dict()
+
     def ammeter(self, name: str) -> AmmeterSpec:
         """The settings of one ammeter. Raises ``ConfigError`` if the name is unknown."""
         try:
@@ -103,8 +130,13 @@ class AmmeterTestFramework:
 
     def _run(self, spec: AmmeterSpec, log: TestLogger) -> Dict:
         settings = self.settings
+        # Shown once, and only when samples are taken: the warnings are about the
+        # sampling settings, which compare() does not use for stored runs.
         for warning in settings.warnings:
-            log.info(f"Configuration: {warning}")   # __init__() already showed it
+            log.info(f"Configuration: {warning}")
+            if not self._warnings_shown:
+                _log.warning("Configuration warning: %s", warning)
+        self._warnings_shown = True
         self.store.check_usable()
         self._start_emulators()
 

@@ -1,18 +1,19 @@
 """Command line of the framework: ``python -m src`` (design, section 3.12)."""
 import argparse
 import sys
-from typing import List, Optional
+from pathlib import Path
+from typing import Dict, List, Optional
 
 from src.errors import AmmeterTestError, ConfigError
-from src.reporting.text import run_text
+from src.reporting.text import comparison_text, run_text
 from src.results.store import ResultStore
 from src.testing.sampler import COMPLETED
 from src.testing.test_framework import AmmeterTestFramework
-from src.utils.config import DEFAULT_CONFIG_PATH, load_settings, sampling_override
+from src.utils.config import DEFAULT_CONFIG_PATH, AmmeterSpec, load_settings, sampling_override
 from src.utils.console import use_utf8_output
 
 # Exit codes, the same as main.py's (Q13).
-EXIT_OK = 0             # every run completed with no failed readings
+EXIT_OK = 0             # every run taken completed with no failed readings
 EXIT_FAILED = 1         # a reading failed, or an error stopped the command
 EXIT_INVALID_INPUT = 2  # invalid configuration or arguments, or a port in use; argparse also uses 2
 
@@ -55,6 +56,14 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--frequency", metavar="HZ", type=float, help="samples per second")
     run.set_defaults(command=_run)
 
+    compare = commands.add_parser(
+        "compare", parents=[common], help="rank runs by precision and save the comparison",
+        description="Rank runs by precision and save the comparison. Without run IDs, test every "
+                    "configured ammeter first and compare those runs.")
+    compare.add_argument("run_ids", metavar="RUN_ID", nargs="*",
+                         help="saved runs to compare, as shown by list (at least two)")
+    compare.set_defaults(command=_compare)
+
     list_ = commands.add_parser("list", parents=[common], help="list the saved runs")
     list_.add_argument("--ammeter", metavar="NAME", help="only runs of this ammeter")
     list_.add_argument("--type", metavar="TYPE", help="only runs of this type of ammeter")
@@ -75,15 +84,45 @@ def _run(args: argparse.Namespace) -> int:
         specs = [framework.ammeter(name) for name in args.ammeter or settings.ammeters]
         all_completed = True
         for spec in specs:
-            sampling = spec.sampling
-            # flush: show it now, not after the run, when output goes to a pipe.
-            print(f"Testing {spec.name}: {sampling.count} samples at {sampling.frequency_hz:g} Hz, "
-                  f"{sampling.duration_s:g} s...\n", flush=True)
-            run = framework.run_test(spec.name)
+            run = _test(framework, spec)
             print(run_text(run, settings.analysis.statistical_metrics))
-            print(f"Saved in {framework.store.runs_dir / run['run_id']}\n", flush=True)
+            _print_saved(framework.store.runs_dir / run["run_id"])
             all_completed = all_completed and run["status"] == COMPLETED
     return EXIT_OK if all_completed else EXIT_FAILED
+
+
+def _compare(args: argparse.Namespace) -> int:
+    with AmmeterTestFramework(args.config) as framework:
+        runs, all_completed = args.run_ids, True
+        if not runs:
+            specs = list(framework.settings.ammeters.values())
+            if len(specs) < 2:   # check before measuring, not after
+                raise ConfigError(f"{framework.settings.config_path} defines only {specs[0].name}; "
+                                  f"a comparison without run IDs needs at least two ammeters")
+            runs = []
+            for spec in specs:
+                run = _test(framework, spec)
+                # Not the whole report: the comparison shows the figures.
+                _print_saved(framework.store.runs_dir / run["run_id"])
+                runs.append(run)
+            all_completed = all(run["status"] == COMPLETED for run in runs)
+        comparison = framework.compare(runs)
+        print(comparison_text(comparison, framework.settings.analysis.statistical_metrics))
+        _print_saved(framework.store.comparisons_dir / comparison["comparison_id"])
+    return EXIT_OK if all_completed else EXIT_FAILED
+
+
+def _test(framework: AmmeterTestFramework, spec: AmmeterSpec) -> Dict:
+    """Test one ammeter, after saying so."""
+    sampling = spec.sampling
+    # flush: show it now, not after the run, when output goes to a pipe.
+    print(f"Testing {spec.name}: {sampling.count} samples at {sampling.frequency_hz:g} Hz, "
+          f"{sampling.duration_s:g} s...\n", flush=True)
+    return framework.run_test(spec.name)
+
+
+def _print_saved(directory: Path) -> None:
+    print(f"Saved in {directory}\n", flush=True)
 
 
 def _list(args: argparse.Namespace) -> int:

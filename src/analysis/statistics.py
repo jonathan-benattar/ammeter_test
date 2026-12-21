@@ -50,6 +50,14 @@ class Analysis:
     undefined_reasons: Dict[str, str] = field(default_factory=dict)   # figure name -> reason
 
 
+def robust_cv(values: np.ndarray, axis: int = -1) -> np.ndarray:
+    """1.4826 x MAD / |median| along ``axis``; inf or nan where the median is zero."""
+    # scale="normal" multiplies the MAD by 1.482602..., which the
+    # specification rounds to 1.4826.
+    return (median_abs_deviation(values, axis=axis, scale="normal")
+            / np.abs(np.median(values, axis=axis)))
+
+
 def analyse(readings: Sequence[float]) -> Analysis:
     """Calculate every figure for ``readings``, the successful readings of a run."""
     values = np.asarray(readings, dtype=float)
@@ -74,10 +82,7 @@ def analyse(readings: Sequence[float]) -> Analysis:
             if figures["median"] == 0:
                 undefined_reasons["robust_cv"] = ZERO_MEDIAN
             else:
-                # scale="normal" multiplies the MAD by 1.482602..., which the
-                # specification rounds to 1.4826.
-                figures["robust_cv"] = (median_abs_deviation(values, scale="normal")
-                                        / abs(figures["median"]))
+                figures["robust_cv"] = robust_cv(values)
             if figures["mean"] == 0:
                 undefined_reasons["cv"] = ZERO_MEAN
             else:

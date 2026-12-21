@@ -1,6 +1,6 @@
 # Ammeter Testing Framework: Design
 
-**Status:** Approved on 2026-12-20. On 2026-12-21, during M3: the CV formulas (Q14), the `undefined_reasons` and `duration_s` entries of `run.json`, how the result store handles missing or damaged runs, and the steps for adding a statistic updated. On 2026-12-21, during M4: what a run report always shows (3.9), command-line sampling values and `--config` (3.12), how the emulator process ends and how characters that UTF-8 cannot write are shown (3.3), the constructor's `sampling` argument (3.5), what is logged when something fails (3.11 and section 4), the logs CI uploads (D12), the steps for adding an ammeter or a statistic (3.2 and section 8), `src/utils/console.py` (section 2), where a report shows the status and what happens if a report cannot be made (3.8, 3.9 and section 4), commands kept exactly as written (section 5), one log file per test (3.11), and the check of the results directory before measuring (3.8 and section 4) updated.
+**Status:** Approved on 2026-12-20. On 2026-12-21, during M3: the CV formulas (Q14), the `undefined_reasons` and `duration_s` entries of `run.json`, how the result store handles missing or damaged runs, and the steps for adding a statistic updated. On 2026-12-21, during M4: what a run report always shows (3.9), command-line sampling values and `--config` (3.12), how the emulator process ends and how characters that UTF-8 cannot write are shown (3.3), the constructor's `sampling` argument (3.5), what is logged when something fails (3.11 and section 4), the logs CI uploads (D12), the steps for adding an ammeter or a statistic (3.2 and section 8), `src/utils/console.py` (section 2), where a report shows the status and what happens if a report cannot be made (3.8, 3.9 and section 4), commands kept exactly as written (section 5), one log file per test (3.11), and the check of the results directory before measuring (3.8 and section 4) updated. On 2026-12-21, during M5: when the rounding warning is shown (3.1), `Comparison` (3.6), which runs `compare` accepts and what it returns (3.5), intervals without finite limits and a missing seed (3.7), the content of `comparison.json` and how comparisons are saved (3.8), the layout of the comparison report (3.9), the exit codes of `compare` (3.12), and the error tree and table (section 4) updated.
 
 **Based on:** the approved [specification](../specs/ammeter-test-specification.md). Requirements are referred to by their IDs there. Decisions made in this document are numbered D1, D2, and so on. The test plan is in a separate document: [test-plan.md](test-plan.md).
 
@@ -51,7 +51,7 @@ src/
     __main__.py                 new: command line, "python -m src"
     errors.py                   new: exception hierarchy
     testing/
-        test_framework.py       changed: missing import added, run_test() implemented
+        test_framework.py       changed: missing import added, run_test() implemented, run_all() and compare() added
         ammeter.py              new: Ammeter interface; TcpAmmeter, which calls the supplied client
         sampler.py              new: timed sampling
     analysis/
@@ -97,7 +97,7 @@ Validation collects every problem before raising, so the user sees all of them a
 |---|---|
 | count and frequency | duration = count / frequency |
 | count and duration | frequency = count / duration |
-| duration and frequency | count = duration × frequency, rounded down to a whole number (Q9). If it had to be rounded, a warning gives the requested and the actual duration, for example "2.5 s at 3 Hz gives 7.5 samples; taking 7 samples, 2.333 s". The framework shows it; `list` and `show`, which take no samples, do not. |
+| duration and frequency | count = duration × frequency, rounded down to a whole number (Q9). If it had to be rounded, a warning gives the requested and the actual duration, for example "2.5 s at 3 Hz gives 7.5 samples; taking 7 samples, 2.333 s". The framework shows it once, when it first takes samples; `list`, `show` and a comparison of stored runs, which take none, do not. |
 | all three | Accept if they agree within 1e-9 relative; otherwise reject and show all three values. |
 | fewer than two | Reject (Q6). |
 
@@ -200,7 +200,9 @@ again = framework.compare([old["run_id"], runs[0]])  # stored IDs and run result
 framework.close()                                 # stops the emulators; a "with" block does this too
 ```
 
-`compare` works on runs, not on ammeter types. Comparing one run of each type gives the ranking of ammeters that BON-3 to BON-5 ask for. Comparing two runs of the same type, such as today's and last week's, is the historical comparison RES-3 asks for. If the runs used different sampling settings, the report says so, because the figures are then less comparable.
+`compare` works on runs, not on ammeter types. Comparing one run of each type gives the ranking of ammeters that BON-3 to BON-5 ask for. Comparing two runs of the same type, such as today's and last week's, is the historical comparison RES-3 asks for. If the runs used different sampling settings, the report says so, because the figures are then less comparable. Fewer than two runs, or the same run given twice, is a `ConfigError`.
+
+`compare` saves the comparison with its report and returns a dictionary: the content of `comparison.json` (section 3.8) plus the side-by-side table, as a pandas `DataFrame` under `table`.
 
 `run_test` resolves the ammeter's settings, samples, analyses, saves the run, writes its report and plots, and returns the result. It keeps the supplied signature, `run_test(self, ammeter_type: str) -> Dict`: inside, the framework works with a `TestRun` data class, and `run_test` returns `TestRun.to_dict()`. That dictionary is the content of `run.json` (section 3.6) plus the readings, as a pandas `DataFrame` under `readings`. It is exactly what `store.load()` returns for the same run, so fresh and stored runs can be used interchangeably, for example in `compare`.
 
@@ -235,6 +237,8 @@ One `TestRun` structure for every ammeter type (API-2). Saved as JSON, with a `s
 
 The figures above are illustrative. `undefined_reasons` gives the reason for each figure under `statistics` or `consistency` that is `null`, for example `{"cv": "the mean is zero"}` (section 3.7). The status is `completed`, `completed_with_errors` (some readings failed) or `aborted`. `RUN_FORMAT`, in the same file, states what each entry holds; the result store checks every `run.json` it reads against it (section 3.8). The name of the computer running the tests is not stored, because results may be committed to the public repository. The ammeter's `host` is stored; the committed sample results use `localhost`.
 
+`Comparison`, in the same file, holds the result of comparing runs: the ranking, the settings used and the side-by-side table (section 3.7). `comparison.json` has its own `schema_version`.
+
 ### 3.7 Analysis (`src/analysis/`)
 
 Pure functions over a sequence of readings, built on numpy and scipy from the supplied requirements.
@@ -258,11 +262,13 @@ Only successful readings are used. When a figure is undefined (fewer than two re
 2. Rank the runs by robust CV, lowest first.
 3. If the top two intervals overlap, report "no clear winner". Otherwise name the top ammeter and its measurement method. When the comparison holds more than one run of the same ammeter (a historical comparison, RES-3), the verdict also gives the run ID.
 
-A run whose robust CV is undefined (see `statistics.py` above), for example an aborted run with fewer than two good readings, is listed in the comparison table with the reason, but is not ranked. If fewer than two runs can be ranked, the report says that no ranking is possible, and names no winner.
+Each run's interval is calculated with its own random generator, started from the same seed, so it does not depend on which other runs are compared. A resample whose median is zero has no finite robust CV; it counts as larger than any other. If there are so many of them that an end of the interval is not a finite number, the run is still ranked, but its interval is reported as undefined, and if it is one of the top two there is no clear winner.
 
-The bootstrap seed is set in the configuration, passed to scipy as a seeded numpy random generator, and stored in the comparison, so a comparison can be reproduced exactly.
+A run whose robust CV is undefined (see `statistics.py` above), for example an aborted run with fewer than two good readings, appears in the comparison with the others, but is not ranked; the report gives the reason. If fewer than two runs can be ranked, the report says that no ranking is possible, and names no winner.
 
-The side-by-side comparison table (BON-3) is a pandas `DataFrame` with one row per run. It is written to the comparison report and saved as `comparison.csv`.
+The bootstrap seed is set in the configuration, passed to scipy as a seeded numpy random generator, and stored in the comparison, so a comparison can be reproduced exactly. If the configuration sets no seed, the framework chooses one at random and stores it.
+
+The side-by-side comparison table (BON-3) is a pandas `DataFrame` with one row per run. It is saved as `comparison.csv`, and the comparison report shows its main columns (section 3.9).
 
 ### 3.8 Result store (`src/results/store.py`)
 
@@ -274,16 +280,17 @@ results/
         report.md         human-readable report
         plots/*.png       if plots are enabled
     comparisons/<comparison_id>/
-        comparison.json   the run IDs compared, ranking, intervals, seed
+        comparison.json   the run IDs compared, bootstrap settings and seed, outcome, winner,
+                          ranking with intervals, runs not ranked and why
         comparison.csv    the side-by-side table
         report.md
         plots/*.png
     logs/
 ```
 
-**D4. Run IDs** have the form `20261217T101500Z-greenlee-3fa9c1`: the UTC start time, the ammeter name and 6 random hexadecimal digits from `secrets.token_hex`. They sort by time, can be read at a glance, contain no characters that Windows forbids in file names (ammeter names are limited to letters, digits, `_` and `-`, section 5), and do not depend on a counter file that could be damaged. Random digits alone do not guarantee uniqueness, so the store also checks: if a directory with the ID already exists, a new random part is drawn (RES-1). Creating the temporary directory (D5) reserves the ID, so two programs saving at the same moment cannot take the same one. After 100 IDs in a row that are already taken, the save fails with an error instead of trying forever. Comparison IDs use the same form with `compare` in place of the ammeter name.
+**D4. Run IDs** have the form `20261217T101500Z-greenlee-3fa9c1`: the UTC start time, the ammeter name and 6 random hexadecimal digits from `secrets.token_hex`. They sort by time, can be read at a glance, contain no characters that Windows forbids in file names (ammeter names are limited to letters, digits, `_` and `-`, section 5), and do not depend on a counter file that could be damaged. Random digits alone do not guarantee uniqueness, so the store also checks: if a directory with the ID already exists, a new random part is drawn (RES-1). Creating the temporary directory (D5) reserves the ID, so two programs saving at the same moment cannot take the same one. After 100 IDs in a row that are already taken, the save fails with an error instead of trying forever. Comparison IDs use the same form with the time of the comparison, and `compare` in place of the ammeter name.
 
-**D5. Saving is all or nothing.** A run is written to a temporary directory `results/runs/.tmp-<run_id>/` and then renamed to its final name with `os.rename`, which refuses to replace an existing run. On Linux and macOS the rename is atomic; on Windows it is a single move within the same folder, which in practice either happens or not. If anything fails before the rename, the temporary directory is deleted and earlier runs are untouched. The report is the one exception: if it cannot be made, the run is saved without it, with a warning, because the readings cannot be taken again, while a report can be made from the saved run at any time (`python -m src show`). When listing runs, the store ignores directories that start with `.tmp-`; such a directory can only be left behind if the process is killed mid-save.
+**D5. Saving is all or nothing.** A run is written to a temporary directory `results/runs/.tmp-<run_id>/` and then renamed to its final name with `os.rename`, which refuses to replace an existing run. On Linux and macOS the rename is atomic; on Windows it is a single move within the same folder, which in practice either happens or not. If anything fails before the rename, the temporary directory is deleted and earlier runs are untouched. The report is the one exception: if it cannot be made, the run is saved without it, with a warning, because the readings cannot be taken again, while a report can be made from the saved run at any time (`python -m src show`). A comparison is saved in the same way, under `results/comparisons/`; if its report cannot be made, comparing the same runs again makes a new one. When listing runs, the store ignores directories that start with `.tmp-`; such a directory can only be left behind if the process is killed mid-save.
 
 Before measuring, the framework calls `check_usable()`, which creates and removes an empty directory in `results/runs/`. A directory that cannot be used is then reported at once, not after a long run whose readings would be lost.
 
@@ -297,7 +304,7 @@ Retrieval (RES-3): `store.load(run_id)` returns the run's dictionary, with its r
 
 ### 3.9 Reporting (`src/reporting/`)
 
-`text.py`: a console summary after each run, printed by the command line, and the Markdown report, saved together with the run (D5). Every run report gives the run's status directly under its title, so that an aborted run is noticed before its figures are read, and then has the same sections in the same order (API-2): ammeter, sampling settings, statistics, consistency, timing, errors, and the accuracy limit from section 9.1. The mean is always shown with its standard uncertainty, for example `0.912 ± 0.230 A`, as section 9.1 requires. The mean and the consistency figures appear in every report, whatever `statistical_metrics` chooses, because BON-2 asks for them. The comparison report has a side-by-side table of all ammeters (BON-3), which also shows each mean with its standard uncertainty, the ranking with intervals and the confidence level they use, the verdict (BON-5) or the statement that no ranking is possible, and the accuracy and emulator limits stated in plain words (BON-4).
+`text.py`: a console summary after each run, printed by the command line, and the Markdown report, saved together with the run (D5). Every run report gives the run's status directly under its title, so that an aborted run is noticed before its figures are read, and then has the same sections in the same order (API-2): ammeter, sampling settings, statistics, consistency, timing, errors, and the accuracy limit from section 9.1. The mean is always shown with its standard uncertainty, for example `0.912 ± 0.230 A`, as section 9.1 requires. The mean and the consistency figures appear in every report, whatever `statistical_metrics` chooses, because BON-2 asks for them. The comparison report gives the verdict (BON-5), or the statement that no ranking is possible, directly under its title. Below it, two tables show all ammeters side by side, one row per run (BON-3): the runs (type, status, readings, sampling settings, run ID) and their figures, in which the mean, with its standard uncertainty, and the CVs always appear, as in a run report. Then come the ranking with intervals and the confidence level they use, any runs that are not ranked and why, and the accuracy and emulator limits stated in plain words (BON-4). The console shows the same report. `comparison.csv` holds all the figures in one table.
 
 `plots.py` (BON-1):
 
@@ -346,7 +353,7 @@ python -m src show RUN_ID
 
 Every command accepts `--config PATH`, because the configuration says where the results are.
 
-Values given on the command line replace those in the configuration for that run only and go through the same validation. If any of `--count`, `--duration` and `--frequency` is given, the command-line values replace the configuration's whole sampling block, so the rules of section 3.1 (any two) apply to them alone and they cannot conflict with values in the file. They also replace the sampling override of a single ammeter. Exit codes: 0 every run completed with no failed readings; 1 any run was aborted or had failed readings (`completed_with_errors`), or another error stopped the command (for example the emulators did not start, or a run could not be saved) or the user stopped it with Ctrl+C, so that a script calling the framework notices; 2 invalid configuration or arguments, including a port already in use. A run ID that `show` cannot find, or text that is not a run ID, gives 1: both mean that the run cannot be loaded.
+Values given on the command line replace those in the configuration for that run only and go through the same validation. If any of `--count`, `--duration` and `--frequency` is given, the command-line values replace the configuration's whole sampling block, so the rules of section 3.1 (any two) apply to them alone and they cannot conflict with values in the file. They also replace the sampling override of a single ammeter. Exit codes: 0 every run completed with no failed readings; 1 any run was aborted or had failed readings (`completed_with_errors`), or another error stopped the command (for example the emulators did not start, or a run could not be saved) or the user stopped it with Ctrl+C, so that a script calling the framework notices; 2 invalid configuration or arguments, including a port already in use. A run ID that `show` cannot find, or text that is not a run ID, gives 1: both mean that the run cannot be loaded. `compare` follows the same rules. Without run IDs, it exits with 1 if any of the runs it took had failed readings. With run IDs it takes no readings, so stored runs with failed readings do not change the exit code; the report shows their status. One run ID, a repeated one, or a configuration with only one ammeter when no IDs are given, gives 2. The exit code does not depend on the verdict: "no clear winner" is a valid result.
 
 ## 4. Error handling (ERR-1)
 
@@ -360,7 +367,7 @@ AmmeterTestError
 │   ├── AmmeterTimeoutError        no reply within request_timeout_s
 │   ├── EmptyReplyError            connection closed with no data
 │   └── InvalidReplyError          not a number, or nan or inf
-└── ResultStoreError               cannot save or load a run
+└── ResultStoreError               cannot save or load a run, or save a comparison
 ```
 
 | Situation | Detected in | What happens |
@@ -373,7 +380,8 @@ AmmeterTestError
 | The results directory cannot be used | store, before measuring | `ResultStoreError`; nothing is measured |
 | Saving fails | store | `ResultStoreError`; the temporary directory is removed; earlier runs untouched |
 | A stored run is missing or damaged | store | loading it raises `ResultStoreError` naming the run; listing skips it with a warning |
-| The report cannot be made | store | warning naming the run and the cause; the run is still saved |
+| Fewer than two runs to compare, or the same run twice | framework | `ConfigError`; nothing is saved; exit code 2 |
+| The report cannot be made | store | warning naming the run or comparison and the cause; it is still saved |
 | A plot cannot be drawn | reporting | warning naming the plot; the run and its other outputs are still saved |
 
 Each message says which ammeter, port or file was involved and what was expected, for example: `greenlee (localhost:5000): no reply within 1.0 s`. The client knows only the host and port, so its messages give those (`localhost:5000: no reply within 1.0 s`); `TcpAmmeter` adds the ammeter's name in front. The underlying exception is kept as the cause (`raise ... from err`). An error that stops a run, or Ctrl+C, is written to the log with its cause; for a failed reading, the log and `readings.csv` hold the message, which describes the cause, so that nothing is logged during the timed sampling.
@@ -453,7 +461,7 @@ Following Q10, existing logic in the supplied code changes only to fix a bug; ne
 | `main.py` | Read ports and commands from `config.yaml`, with 5000 to 5002 and the documented commands as defaults; pass each port to its `run_*_emulator` function; add `--config`; check the ports are free; uncomment the requests; print the returned values; exit with code 1 if a request fails and 2 if the configuration cannot be used or a port is in use (Q13); replace `time.sleep(5)` with `wait_until_ready`; write output as UTF-8 | SETUP-1 fails without it; ports configurable (Q1, Q7, D11); the Greenlee emulator crashes on Windows when output is piped (CON-3) |
 | `Ammeters/Circutor_Ammeter.py` | Remove the extra `-current` from the command | the documented command gets no reply (Q2) |
 | `Ammeters/base_ammeter.py` | Set `SO_REUSEADDR` before `bind`, except on Windows, with a comment | emulators cannot restart (Q7) |
-| `src/testing/test_framework.py` | Import `Dict`; implement `run_test()`, keeping its signature; in the constructor, resolve a relative path from the repository root, build the validated settings, and accept optional sampling values from the command line | the module cannot be imported, and `run_test()` is empty (API-1); ERR-1 and BON-8 (sections 3.1 and 3.5) |
+| `src/testing/test_framework.py` | Import `Dict`; implement `run_test()`, keeping its signature; add `run_all()`, `compare()` and `close()`; in the constructor, resolve a relative path from the repository root, build the validated settings, and accept optional sampling values from the command line | the module cannot be imported, and `run_test()` is empty (API-1); ERR-1 and BON-8 (sections 3.1 and 3.5) |
 | `src/utils/logger.py` | Add handlers and a level in `_setup_logger`; add `close()` | no log is ever written; without `close()`, a later test would write to the first one's file |
 | `Ammeters/client.py` | `request_current_from_ammeter` returns the value, reads until the connection closes, takes a timeout and raises typed errors; it no longer prints; connections try IPv4 addresses first | bug in section 8 of the specification; API-1, ERR-1 (D11); without IPv4 first, requests to `localhost` could time out on Windows (section 3.2, CON-3) |
 | `src/utils/config.py` | Add `load_settings()` and the settings classes; `load_config()` unchanged | ERR-1, SAMP-1 to SAMP-3, BON-8 |
