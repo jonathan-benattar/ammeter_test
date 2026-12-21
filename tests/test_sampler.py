@@ -141,11 +141,13 @@ def test_late_sample_does_not_shift_later_due_times():
 
 # ---------------------------------------------------------------- T-SAMP-5 ---
 
-# CI machines are shared and less steady, so the limits are looser there
-# (design, D12). All limits are to be tuned from real figures in M7.
+# Limits set from real figures (M7). GitHub's Linux and Windows machines gave a
+# mean lateness of 0.10 to 0.33 ms, so the 5 ms limit applies there as on a
+# desktop. Shared machines are less steady (design, D12), so CI allows a run up
+# to 100 ms off, about twice the largest error measured there (46.5 ms, macOS).
 IN_CI = bool(os.environ.get("CI"))
-MAX_MEAN_LATENESS_S = 0.020 if IN_CI else 0.005
-MAX_DURATION_ERROR_S = 0.250 if IN_CI else 0.050
+MAX_MEAN_LATENESS_S = 0.005
+MAX_DURATION_ERROR_S = 0.100 if IN_CI else 0.050
 
 # GitHub's macOS machines are virtual, and their sleeps wake tens of
 # milliseconds late (first CI run: about 33 ms mean and 77 ms maximum

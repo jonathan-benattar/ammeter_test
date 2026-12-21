@@ -130,7 +130,7 @@ One line per decision; the [design](design/ammeter-test-design.md#9-design-decis
 | D12 | GitHub Actions on Linux, macOS and Windows | the only direct evidence that the code works on all three |
 | D13 | Python 3.11 or later | older versions get no security fixes; 3.11 has precise sleeps on Windows |
 
-**Plots (BON-1):** readings over time, histogram with a density curve, timing (lateness of each sample) for each run; for a comparison, a box plot of the readings divided by each ammeter's median (the ammeters differ in scale by a factor of over 1,000) and the robust CV of each ammeter with its confidence interval.
+**Plots (BON-1):** readings over time, histogram with a density curve, timing (lateness of each sample) for each run, with a logarithmic or cut axis when a few extreme values would hide the rest; for a comparison, a box plot of the readings divided by each ammeter's median (the ammeters differ in scale by a factor of over 2,000) and the robust CV of each ammeter with its confidence interval.
 
 **Extension:** a new ammeter of an existing type needs only an entry in `config.yaml`. A new type, statistic, plot or fault needs one function or class, in the places listed in [section 8 of the design](design/ammeter-test-design.md#8-extending-the-framework).
 
