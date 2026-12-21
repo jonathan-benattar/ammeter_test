@@ -262,6 +262,78 @@ def test_histogram_of_awkward_readings(tmp_path, caplog, recwarn, values, bars):
     assert caplog.text == "" and not list(recwarn)
 
 
+# Draws readings with a long tail, like Greenlee's; expects a logarithmic axis that says so, with plain numbers,
+# every reading counted in bars sized for that axis, and the plot saved without a warning.
+def test_histogram_of_a_long_tail(tmp_path, caplog):
+    values = (*np.geomspace(0.05, 0.2, 200), 30.0, 45.0)
+    run = make_run(values=values).to_dict()
+    ax = drawn(plots._histogram, run)
+    assert ax.get_xscale() == "log"
+    assert ax.get_xlabel() == "Current (A), logarithmic scale"
+    assert sum(bar.get_height() for bar in ax.patches) == len(values)
+    # Counted from the logarithms of the readings; the readings themselves would ask for the most, 60.
+    assert len(ax.patches) == 29
+    assert ax.xaxis.get_major_formatter()(10, 0) == "10"
+    assert line(ax, "Median").get_xdata()[0] == pytest.approx(np.median(values))
+    plots.draw_run_plots(run, PLOT_TYPES, tmp_path)
+    assert_pngs(tmp_path, plots.RUN_PLOTS)
+    assert caplog.text == ""
+
+
+# Draws readings evenly or normally spread, and a long tail that includes zero or a negative reading; expects a
+# linear axis, because the spread is normal, or because a logarithmic axis cannot show the readings.
+@pytest.mark.parametrize("values", [
+    tuple(np.linspace(5, 200, 200)),
+    tuple(np.random.default_rng(1).normal(10, 1, 500)),
+    (*np.geomspace(0.05, 0.2, 200), 45.0, 0.0),
+    (*np.geomspace(0.05, 0.2, 200), 45.0, -1.0),
+])
+def test_histogram_stays_linear(values):
+    ax = drawn(plots._histogram, make_run(values=values).to_dict())
+    assert ax.get_xscale() == "linear" and ax.get_xlabel() == "Current (A)"
+
+
+def late_run(lateness_ms):
+    """A run whose samples are sent this many milliseconds after their due times."""
+    run = make_run(values=(1.0,) * len(lateness_ms)).to_dict()
+    run["readings"]["actual_s"] = run["readings"]["scheduled_s"] + np.asarray(lateness_ms) / 1000
+    return run
+
+
+# Draws 400 samples 0.1 ms late and two 8 ms late; expects the axis cut at twice the usual lateness, the two
+# marked at the top with their number and the largest lateness, and the mean shown.
+def test_timing_cuts_the_axis_for_a_few_late_samples():
+    lateness = [0.1] * 400
+    lateness[50] = lateness[300] = 8.0
+    run = late_run(lateness)
+    ax = drawn(plots._timing, run)
+    assert ax.get_ylim() == (0, pytest.approx(0.2))
+    assert len(line(ax, "Sample").get_ydata()) == 398
+    later = line(ax, "Later than 0.2 ms: 2, up to 8 ms")
+    np.testing.assert_allclose(later.get_xdata(), run["readings"]["scheduled_s"][[50, 300]])
+    np.testing.assert_allclose(later.get_ydata(), [0.2, 0.2])
+    assert line(ax, "Mean").get_ydata()[0] == pytest.approx(np.mean(lateness))
+
+
+# Draws one sample so late that it raises the mean above twice the usual lateness; expects the mean still in view.
+def test_timing_keeps_the_mean_in_view():
+    lateness = [0.1] * 400
+    lateness[7] = 10_000.0
+    ax = drawn(plots._timing, late_run(lateness))
+    mean = line(ax, "Mean").get_ydata()[0]
+    assert mean < ax.get_ylim()[1] < 10_000
+    assert len(line(ax, "Later than").get_xdata()) == 1
+
+
+# Draws samples whose lateness varies a little, and samples all on time but one; expects the axis not cut, because
+# no sample stands out, or because there is no usual lateness to compare with.
+@pytest.mark.parametrize("lateness", [list(np.linspace(0.1, 0.4, 400)), [0.0] * 399 + [5.0]])
+def test_timing_axis_not_cut(lateness):
+    ax = drawn(plots._timing, late_run(lateness))
+    assert ax.get_ylim()[1] == pytest.approx(max(lateness) * 1.1)
+    assert not [item for item in ax.get_lines() if str(item.get_label()).startswith("Later")]
+
+
 # Draws a run in which every reading failed; expects each plot, and the histogram to say why it is empty.
 def test_run_without_readings(tmp_path, caplog):
     run = make_run(values=(1.0, 1.0), errors={0: "EmptyReplyError: x", 1: "EmptyReplyError: x"}).to_dict()

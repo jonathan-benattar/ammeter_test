@@ -62,6 +62,20 @@ _MAX_BINS = 60
 # axis would squeeze every other box into a line.
 _LOG_SCALE_RATIO = 20
 
+# A histogram's axis is logarithmic when the readings span more than this many
+# times their interquartile range. Normally spread readings span about 5 times
+# it, and evenly spread ones 2; Greenlee's long tail spans about 300 times it,
+# which would put almost every reading in the first bar.
+_LONG_TAIL_RATIO = 20
+
+# The timing plot's axis is cut when the latest sample is more than this many
+# times later than the 99th percentile, because a few late samples would
+# otherwise flatten all the others against the time axis. The axis then ends
+# at twice the 99th percentile, or higher to keep the mean in view, and the
+# later samples are marked along the top.
+_LATE_OUTLIER_RATIO = 5
+_CLIPPED = "#e07b00"      # samples beyond the top of a cut axis: not failures, so not red
+
 
 def draw_run_plots(run: Dict[str, Any], plot_types: Sequence[str], directory: Path) -> None:
     """Draw the chosen plots of one run in ``directory``, as ``<plot type>.png``.
@@ -142,8 +156,17 @@ def _histogram(ax: Axes, run: Dict[str, Any]) -> None:
     if not len(values):
         _say(ax, "No successful readings")
         return
+    log_scale = _has_long_tail(values)
+    # On a logarithmic axis the bars are equally wide on that axis, so they are
+    # counted from the logarithms.
+    bins = _bin_count(np.log10(values) if log_scale else values)
     # seaborn leaves out the density curve if all the readings are equal.
-    sns.histplot(x=values, bins=_bin_count(values), kde=True, color=_DATA, edgecolor="white", ax=ax)
+    sns.histplot(x=values, bins=bins, log_scale=log_scale, kde=True, color=_DATA,
+                 edgecolor="white", ax=ax)
+    if log_scale:
+        # Plain numbers, such as 0.01 and 10, instead of powers of ten.
+        ax.xaxis.set_major_formatter(lambda value, position: f"{value:g}")
+        ax.set_xlabel("Current (A), logarithmic scale")
     for name, line in (("mean", "-"), ("median", "--")):
         value = run["statistics"][name]
         if value is not None:
@@ -156,12 +179,25 @@ def _timing(ax: Axes, run: Dict[str, Any]) -> None:
     """Lateness of each sample. If timing error built up, the points would climb."""
     readings = run["readings"]
     lateness_ms = (readings["actual_s"] - readings["scheduled_s"]) * 1000
-    ax.plot(readings["scheduled_s"], lateness_ms, color=_DATA, linestyle="none", marker="o",
-            markersize=_marker_size(len(readings)), clip_on=False, label="Sample")
-    mean = lateness_ms.mean()
+    mean, latest = lateness_ms.mean(), lateness_ms.max()
+    typical = lateness_ms.quantile(0.99)
+    if typical > 0 and latest > _LATE_OUTLIER_RATIO * typical:
+        # Cut the axis; the mean, which the late samples raise, stays in view.
+        top = max(2 * typical, 1.2 * mean)
+        later = lateness_ms > top
+    else:
+        top = latest * 1.1 or 1   # "or 1": no sample was late
+        later = pd.Series(False, index=lateness_ms.index)
+    ax.plot(readings["scheduled_s"][~later], lateness_ms[~later], color=_DATA, linestyle="none",
+            marker="o", markersize=_marker_size(len(readings)), clip_on=False, label="Sample")
+    if later.any():
+        ax.plot(readings["scheduled_s"][later], [top] * int(later.sum()), color=_CLIPPED,
+                linestyle="none", marker="^", markersize=7, clip_on=False,
+                label=f"Later than {top:.3g} ms: {int(later.sum())}, "
+                      f"up to {latest:.4g} ms (drawn at the top)")
     ax.axhline(mean, color=_SECONDARY_INK, linewidth=1.5, linestyle="--",
                label=f"Mean: {mean:.4g} ms")
-    ax.set_ylim(0, lateness_ms.max() * 1.1 or 1)   # "or 1": no sample was late
+    ax.set_ylim(0, top)
     _legend(ax)
     ax.set_title(f"{run['ammeter']['name']}: lateness of each sample")
     ax.set_xlabel("Due time from the start (s)")
@@ -257,6 +293,18 @@ def _bin_count(values: np.ndarray) -> int:
     width = 2 * (q3 - q1) / len(values) ** (1 / 3)
     bars = np.ptp(values) / width if width > 0 else 0
     return max(sturges, math.ceil(min(bars, _MAX_BINS)))
+
+
+def _has_long_tail(values: np.ndarray) -> bool:
+    """Whether a few positive readings are so far out that a linear axis would hide the rest.
+
+    A logarithmic axis needs every reading above zero.
+    """
+    if len(values) < 2 or values.min() <= 0:
+        return False
+    q1, q3 = np.percentile(values, [25, 75])
+    # bool(): seaborn reads a numpy bool as the base of the logarithm.
+    return bool(q3 > q1 and np.ptp(values) > _LONG_TAIL_RATIO * (q3 - q1))
 
 
 def _legend(ax: Axes) -> None:
