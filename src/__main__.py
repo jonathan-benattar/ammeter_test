@@ -7,6 +7,7 @@ from typing import Dict, List, Optional
 from src.errors import AmmeterTestError, ConfigError
 from src.reporting.text import comparison_text, run_text
 from src.results.store import ResultStore
+from src.simulation.faults import FAULT_MODES
 from src.testing.sampler import COMPLETED
 from src.testing.test_framework import AmmeterTestFramework
 from src.utils.config import DEFAULT_CONFIG_PATH, AmmeterSpec, load_settings, sampling_override
@@ -54,6 +55,9 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--count", metavar="N", type=int, help="number of samples")
     run.add_argument("--duration", metavar="S", type=float, help="length of the run in seconds")
     run.add_argument("--frequency", metavar="HZ", type=float, help="samples per second")
+    run.add_argument("--simulate-fault", metavar="MODE", choices=FAULT_MODES,
+                     help="make every emulator answer with a fault, to show how errors are "
+                          f"handled: {', '.join(FAULT_MODES)}")
     run.set_defaults(command=_run)
 
     compare = commands.add_parser(
@@ -77,11 +81,13 @@ def _parser() -> argparse.ArgumentParser:
 
 def _run(args: argparse.Namespace) -> int:
     override = sampling_override(args.count, args.duration, args.frequency)
-    with AmmeterTestFramework(args.config, override) as framework:
+    with AmmeterTestFramework(args.config, override, args.simulate_fault) as framework:
         settings = framework.settings
         # Look up every name first, so that a wrong one stops the command
         # before anything is measured.
         specs = [framework.ammeter(name) for name in args.ammeter or settings.ammeters]
+        if args.simulate_fault is not None:
+            print(f"The emulators simulate the fault: {args.simulate_fault}\n")
         all_completed = True
         for spec in specs:
             run = _test(framework, spec)

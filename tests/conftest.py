@@ -98,7 +98,8 @@ def framework_config(directory: Path, ports: Optional[dict] = None, commands: Op
 
     ``ports`` maps ammeter names to ports (default: the three ammeters on free
     ports), ``commands`` replaces some commands, and ``sections`` replaces
-    whole sections of the file. Results go to ``directory``/results.
+    whole sections of the file. Results go to ``directory``/results. Plots are
+    drawn only if ``analysis`` has a ``visualization`` block, because they take time.
     """
     ports = ports or dict(zip(COMMANDS, free_ports(3)))
     data = {
@@ -108,6 +109,7 @@ def framework_config(directory: Path, ports: Optional[dict] = None, commands: Op
         "result_management": {"results_dir": str(directory / "results")},
     }
     data.update(sections)
+    data["analysis"] = {"visualization": {"enabled": False}, **data.get("analysis", {})}
     # sort_keys=False keeps the ammeters in the order given.
     return write_config(directory, text=yaml.safe_dump(data, sort_keys=False))
 

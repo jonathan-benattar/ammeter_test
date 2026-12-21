@@ -123,9 +123,9 @@ def _verdict(comparison: Dict[str, Any]) -> str:
     first, second = ranking[:2]
     # With several runs of one ammeter, its name does not say which run is meant.
     first_name, second_name = (
-        run["name"] if _one_run_each(comparison) else f"{run['name']} (run {run['run_id']})"
+        run["name"] if one_run_each(comparison) else f"{run['name']} (run {run['run_id']})"
         for run in (first, second))
-    level = _level(comparison)
+    level = confidence_level_text(comparison)
     if comparison["outcome"] == CLEAR_WINNER:
         return (f"{first_name} is the most reliable (measurement method: "
                 f"{' '.join(first['method'].split())}). It has the lowest robust CV, and its "
@@ -138,12 +138,12 @@ def _verdict(comparison: Dict[str, Any]) -> str:
             f"{second_name}, {why}.")
 
 
-def _one_run_each(comparison: Dict[str, Any]) -> bool:
+def one_run_each(comparison: Dict[str, Any]) -> bool:
     """True if no ammeter has more than one run in the comparison."""
     return bool(comparison["table"]["name"].is_unique)
 
 
-def _level(comparison: Dict[str, Any]) -> str:
+def confidence_level_text(comparison: Dict[str, Any]) -> str:
     """The confidence level as a percentage; enough digits that 0.99999 is not shown as 100%."""
     return f"{comparison['bootstrap']['confidence_level'] * 100:.10g}%"
 
@@ -166,7 +166,7 @@ def _tables(comparison: Dict[str, Any], metrics: Sequence[str]) -> List[_Table]:
             "The runs used different sampling settings, so their figures are less comparable."),
         _Table("Measurements",
                ["Ammeter", "Mean ± standard uncertainty", *chosen.values(), "Robust CV", "CV"], [
-                   [run["name"] if _one_run_each(comparison) else run["run_id"],
+                   [run["name"] if one_run_each(comparison) else run["run_id"],
                     _mean(run["mean"], run["sem"], {}),
                     *(_figure(run[name], " A") for name in chosen),
                     _figure(run["robust_cv"], ""), _figure(run["cv"], "")] for run in runs]),
@@ -174,7 +174,8 @@ def _tables(comparison: Dict[str, Any], metrics: Sequence[str]) -> List[_Table]:
     if comparison["ranking"]:
         tables.append(_Table(
             "Ranking",
-            ["Rank", "Ammeter", "Method", "Robust CV", f"{_level(comparison)} interval", "Run ID"],
+            ["Rank", "Ammeter", "Method", "Robust CV",
+             f"{confidence_level_text(comparison)} interval", "Run ID"],
             [[str(run["rank"]), run["name"], run["method"], _figure(run["robust_cv"], ""),
               _interval(run["interval"]), run["run_id"]] for run in comparison["ranking"]],
             "Ranked by relative precision: the robust CV (coefficient of variation) is the spread "

@@ -26,6 +26,7 @@ from Ammeters.Greenlee_Ammeter import GreenleeAmmeter
 from Ammeters.base_ammeter import AmmeterEmulatorBase
 from Ammeters.client import open_connection
 from src.errors import AmmeterUnreachableError, ConfigError
+from src.simulation.faults import FaultyEmulator
 
 # The kinds of ammeter the framework can start, by the ``type`` given in
 # config.yaml. A new kind of emulator needs one line here (design, section 8).
@@ -44,6 +45,12 @@ _RETRY_INTERVAL_S = 0.05
 
 # How long the emulator process may take to end by itself before it is killed.
 _STOP_TIMEOUT_S = 5.0
+
+# Seed of the simulated faults, so that a demonstration can be repeated. With this
+# one, "intermittent" gives every kind of fault within 50 samples, the first
+# of them at once, and never three in a row, which would stop a run with the
+# default settings.
+_FAULT_SEED = 1
 
 # The emulators always listen here.
 EMULATOR_HOST = "localhost"
@@ -112,11 +119,18 @@ class EmulatorProcess:
 
     ``emulators`` lists the type (a key of ``EMULATOR_CLASSES``) and port of
     each one. Their output is added to the end of ``log_path``, as UTF-8.
+
+    ``fault``, a mode of ``FaultyEmulator``, makes every one of them answer
+    with that fault (BON-7). ``delay_s`` is how long the ``delay`` fault waits;
+    it must be longer than the client's timeout.
     """
 
-    def __init__(self, emulators: Sequence[Tuple[str, int]], log_path: Path):
+    def __init__(self, emulators: Sequence[Tuple[str, int]], log_path: Path,
+                 fault: Optional[str] = None, delay_s: float = 2.0):
         self.emulators = list(emulators)
         self.log_path = Path(log_path).absolute()
+        self.fault = fault
+        self.delay_s = delay_s
         self._process: Optional[multiprocessing.process.BaseProcess] = None
         self._connection: Optional[Connection] = None
 
@@ -140,7 +154,8 @@ class EmulatorProcess:
         # daemon: a program that ends without calling stop() ends this process
         # too. Otherwise Python would wait for it on exit, forever.
         self._process = context.Process(
-            target=_serve_emulators, args=(self.emulators, self.log_path, child_connection),
+            target=_serve_emulators,
+            args=(self.emulators, self.log_path, child_connection, self.fault, self.delay_s),
             name="ammeter-emulators", daemon=True)
         try:
             self._process.start()
@@ -175,7 +190,7 @@ class EmulatorProcess:
 
 
 def _serve_emulators(emulators: List[Tuple[str, int]], log_path: Path,
-                     connection: Connection) -> None:
+                     connection: Connection, fault: Optional[str], delay_s: float) -> None:
     """Run in the child process: serve the emulators until the parent closes ``connection``."""
     # Ctrl+C reaches this process too. Leave it to the parent, which may still
     # be using the emulators, to decide when they stop.
@@ -184,9 +199,14 @@ def _serve_emulators(emulators: List[Tuple[str, int]], log_path: Path,
     # Line buffered, so the log is complete whenever it is read.
     sys.stdout = sys.stderr = open(log_path, "a", encoding="utf-8",
                                    errors="backslashreplace", buffering=1)
-    print(f"--- Emulators started at {datetime.now(timezone.utc).isoformat()}")
+    print(f"--- Emulators started at {datetime.now(timezone.utc).isoformat()}"
+          + (f", simulating the fault: {fault}" if fault is not None else ""))
     for kind, port in emulators:
-        threading.Thread(target=EMULATOR_CLASSES[kind](port).start_server, daemon=True).start()
+        emulator = EMULATOR_CLASSES[kind](port)
+        if fault is None:
+            threading.Thread(target=emulator.start_server, daemon=True).start()
+        else:
+            FaultyEmulator(emulator, fault, port, EMULATOR_HOST, delay_s, seed=_FAULT_SEED).start()
     try:
         # The parent never sends anything. This ends when the parent closes
         # its side or dies, even if it is killed, so the emulators are never
