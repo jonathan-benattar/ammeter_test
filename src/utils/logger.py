@@ -37,17 +37,33 @@ class TestLogger:
         # creating the same logger twice does not write every line twice.
         if not logger.handlers:
             # UTF-8 on every system, so readings such as "Ω" can be logged.
-            file_handler = logging.FileHandler(log_file, encoding="utf-8")
+            # A character that UTF-8 cannot write, from a path that Python could
+            # not decode, is written as an escape code instead of failing.
+            file_handler = logging.FileHandler(log_file, encoding="utf-8",
+                                               errors="backslashreplace")
             file_handler.setFormatter(logging.Formatter(self._FILE_FORMAT))
             logger.addHandler(file_handler)
 
             # The console shows only problems, so it does not bury the report.
             console_handler = logging.StreamHandler()
             console_handler.setLevel(logging.WARNING)
+            # An error logged with its traceback is for the file only: whoever
+            # catches it reports it to the user.
+            console_handler.addFilter(lambda record: not record.exc_info)
             console_handler.setFormatter(logging.Formatter("%(levelname)s: %(message)s"))
             logger.addHandler(console_handler)
 
         return logger
+
+    def close(self) -> None:
+        """Close the log file. The next logger with this name then opens its own.
+
+        Without this, Python would keep the logger, and later tests with the
+        same name would write to the first test's file.
+        """
+        for handler in list(self.logger.handlers):
+            self.logger.removeHandler(handler)
+            handler.close()
 
     def info(self, message: str):
         self.logger.info(message)

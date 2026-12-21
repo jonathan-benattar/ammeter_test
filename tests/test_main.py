@@ -74,8 +74,8 @@ def test_setup_2_invalid_yaml(tmp_path):
     assert "not valid YAML" in str(caught.value)
 
 
-# Reads a config whose command is empty, or a number, not text; expects a config error naming the setting.
-@pytest.mark.parametrize("command", ["", 5])
+# Reads a config whose command is empty, a number, or text that UTF-8 cannot write; expects a config error naming the setting.
+@pytest.mark.parametrize("command", ["", 5, "\udce9"])
 def test_setup_2_invalid_command(tmp_path, command):
     with pytest.raises(ConfigError) as caught:
         main.build_settings(write_config(tmp_path, {"entes": {"command": command}}))

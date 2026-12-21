@@ -73,6 +73,12 @@ def test_err_1_unknown_host(free_port):
     assert f"no-such-host.invalid:{free_port}" in str(caught.value)
 
 
+# Requests from a malformed host name, a likely typing mistake; expects AmmeterUnreachableError naming it.
+def test_err_1_malformed_host():
+    with pytest.raises(AmmeterUnreachableError, match=r"192\.168\.\.5:5000: unknown host"):
+        request_current_from_ammeter(5000, b"MEASURE", host="192.168..5")
+
+
 # Starts the real Greenlee emulator and calls the client as the supplied code does; expects a float in range.
 def test_err_1b_supplied_call_style(free_port):
     """T-ERR-1b: request_current_from_ammeter(port, command), with no timeout,

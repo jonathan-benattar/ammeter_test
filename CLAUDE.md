@@ -28,7 +28,7 @@ At the end of each milestone, update its Status in the milestone table (section 
 
 ## Layout
 
-- `main.py`: starts the emulators
+- `main.py`: starts the emulators and prints one reading from each
 - `Ammeters/`: emulators and the client that queries them
 - `src/`: testing framework and utilities
 - `config/config.yaml`: test configuration
@@ -41,7 +41,9 @@ At the end of each milestone, update its Status in the milestone table (section 
 Run from the repository root:
 
 - `pip install -r requirements.txt`: install dependencies
-- `python main.py`: start the emulators
+- `python main.py`: start the three supplied emulators, print one reading from each, and exit
+- `python -m src run`: test every configured ammeter (`python -m src --help` lists the other commands)
+- `pytest`: run the tests
 
 ## Delivery
 

@@ -1,6 +1,6 @@
 # Ammeter Testing Framework: Specification
 
-**Status:** Approved on 2026-12-17. On 2026-12-18: decisions Q9 to Q11 and the client issue in section 8 added; Q1's reason updated; Q7 now covers macOS. On 2026-12-20: the Windows output issue in section 8, decisions Q12 and Q13, and the confidence level note in section 9.1 added. On 2026-12-21: decision Q14 added, and the two coefficient of variation formulas in section 9.1 changed to match it.
+**Status:** Approved on 2026-12-17. On 2026-12-18: decisions Q9 to Q11 and the client issue in section 8 added; Q1's reason updated; Q7 now covers macOS. On 2026-12-20: the Windows output issue in section 8, decisions Q12 and Q13, and the confidence level note in section 9.1 added. On 2026-12-21: decision Q14 added, and the two coefficient of variation formulas in section 9.1 changed to match it; section 8 now points to the fixes.
 
 **Source:** [Exam/ammeter-test-specification.md](../../Exam/ammeter-test-specification.md) and [its PDF version](../../Exam/ammeter-test-specification.pdf). The two contain the same requirements. If this document and the source disagree, the source wins.
 
@@ -102,7 +102,7 @@ The submission will be assessed on:
 
 ## 8. Known issues in the supplied code
 
-Found by reading the code and running a temporary copy. None has been fixed yet.
+Found by reading the code and running a temporary copy, before anything was fixed. The fixes are listed in [section 6 of the design](../design/ammeter-test-design.md#6-changes-to-the-supplied-code).
 
 | Issue | Location | Affects |
 |---|---|---|

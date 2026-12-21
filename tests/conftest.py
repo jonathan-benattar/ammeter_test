@@ -82,3 +82,49 @@ def write_config(directory: Path, ammeters: Optional[dict] = None, text: Optiona
         text = yaml.safe_dump({"ammeters": ammeters or {}})
     path.write_text(text, encoding="ascii")
     return path
+
+
+# Commands the supplied emulators answer.
+COMMANDS = {
+    "greenlee": "MEASURE_GREENLEE -get_measurement",
+    "entes": "MEASURE_ENTES -get_data",
+    "circutor": "MEASURE_CIRCUTOR -get_measurement",
+}
+
+
+def framework_config(directory: Path, ports: Optional[dict] = None, commands: Optional[dict] = None,
+                     **sections) -> Path:
+    """Write a configuration for the framework, with a short sampling block, and return its path.
+
+    ``ports`` maps ammeter names to ports (default: the three ammeters on free
+    ports), ``commands`` replaces some commands, and ``sections`` replaces
+    whole sections of the file. Results go to ``directory``/results.
+    """
+    ports = ports or dict(zip(COMMANDS, free_ports(3)))
+    data = {
+        "testing": {"sampling": {"measurements_count": 5, "sampling_frequency_hz": 50}},
+        "ammeters": {name: {"port": port, "command": (commands or {}).get(name, COMMANDS[name])}
+                     for name, port in ports.items()},
+        "result_management": {"results_dir": str(directory / "results")},
+    }
+    data.update(sections)
+    # sort_keys=False keeps the ammeters in the order given.
+    return write_config(directory, text=yaml.safe_dump(data, sort_keys=False))
+
+
+@contextmanager
+def working_directory(directory: Path) -> Generator[None, None, None]:
+    """Run a block in ``directory``, where the logs then go."""
+    previous = Path.cwd()
+    os.chdir(directory)
+    try:
+        yield
+    finally:
+        os.chdir(previous)
+
+
+@pytest.fixture
+def in_tmp_path(tmp_path) -> Generator[Path, None, None]:
+    """Run the test in its temporary directory."""
+    with working_directory(tmp_path):
+        yield tmp_path

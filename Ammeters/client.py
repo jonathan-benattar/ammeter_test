@@ -67,7 +67,8 @@ def request_current_from_ammeter(port: int, command: bytes,
 
     try:
         conn = open_connection(host, port, timeout)
-    except socket.gaierror as err:
+    except (socket.gaierror, UnicodeError) as err:
+        # UnicodeError: a malformed name, such as "192.168..5".
         raise AmmeterUnreachableError(f"{where}: unknown host ({err})") from err
     except (socket.timeout, OSError) as err:
         # A connection that times out is treated as unreachable too: nothing

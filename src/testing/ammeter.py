@@ -3,8 +3,8 @@
 The framework sees every ammeter through the small ``Ammeter`` protocol: a
 name, a measurement method, and ``read()``. ``TcpAmmeter`` implements it for
 ammeters that speak the emulators' TCP protocol, using the supplied client.
-A device with another protocol (serial, HTTP) needs only another class with
-the same three members.
+A device with another protocol (serial, HTTP) needs another class with the same
+three members, created in ``AmmeterTestFramework`` in place of ``TcpAmmeter``.
 """
 from typing import Protocol
 
